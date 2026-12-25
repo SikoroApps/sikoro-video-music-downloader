@@ -1,0 +1,6 @@
+{
+  "name": "Sikoro Video Music Downloader",
+  "description": "Free multi-source music discovery, music-only filtering, preview playback, authorized MP3 and 360p MP4 download manager, and offline library player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
