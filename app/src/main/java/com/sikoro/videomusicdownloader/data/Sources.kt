@@ -3,6 +3,7 @@ package com.sikoro.videomusicdownloader.data
 import com.sikoro.videomusicdownloader.logic.ClassifiableItem
 import com.sikoro.videomusicdownloader.logic.MusicFilter
 import com.sikoro.videomusicdownloader.logic.SearchEngine
+import com.sikoro.videomusicdownloader.logic.UrlEncoding
 import com.sikoro.videomusicdownloader.logic.SearchQuery
 import com.sikoro.videomusicdownloader.model.ClassificationStatus
 import com.sikoro.videomusicdownloader.model.DownloadAvailability
@@ -65,7 +66,11 @@ object CatalogSources {
         }
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun encode(value: String): String = UrlEncoding.encodeQuery(value)
+
+    private fun encodeQuery(value: String): String = UrlEncoding.encodeQuery(value)
+
+    private fun encodePath(value: String): String = UrlEncoding.encodePath(value)
 
     private fun baseStatus(id: ProviderId, coverageName: String = id.label): ProviderStatus =
         ProviderStatus(id = id, status = "searching")
@@ -350,7 +355,7 @@ object CatalogSources {
     private suspend fun resolveArchiveMedia(identifier: String, title: String, artist: String): ArchiveMedia {
         if (!isValidArchiveId(identifier)) return ArchiveMedia(emptyList())
         return try {
-            val meta = fetchJson("https://archive.org/metadata/${encode(identifier)}", 8000)
+            val meta = fetchJson("https://archive.org/metadata/${encodePath(identifier)}", 8000)
             val files = meta.optJSONArray("files") ?: JSONArray()
             val mp3Files = mutableListOf<JSONObject>()
             val mp4Files = mutableListOf<JSONObject>()
@@ -369,7 +374,7 @@ object CatalogSources {
             val sortedMp3 = mp3Files.sortedBy { kotlin.math.abs((it.optString("bitrate").toDoubleOrNull() ?: 0.0) - 128.0) }
             sortedMp3.firstOrNull()?.let { f ->
                 val name = f.optString("name")
-                val url = "https://archive.org/download/${encode(identifier)}/${encode(name)}"
+                val url = "https://archive.org/download/${encodePath(identifier)}/${encodePath(name)}"
                 val bitrate = f.optString("bitrate").toDoubleOrNull()?.toInt() ?: 128
                 if (durationSec == 0) durationSec = archiveDuration(f.opt("length"))
                 bestAudio = url
@@ -392,7 +397,7 @@ object CatalogSources {
             val sortedMp4 = mp4Files.sortedBy { kotlin.math.abs((it.optString("height").toIntOrNull() ?: 480) - 360) }
             for (f in sortedMp4.take(2)) {
                 val name = f.optString("name")
-                val url = "https://archive.org/download/${encode(identifier)}/${encode(name)}"
+                val url = "https://archive.org/download/${encodePath(identifier)}/${encodePath(name)}"
                 val height = f.optString("height").toIntOrNull()
                 if (durationSec == 0) durationSec = archiveDuration(f.opt("length"))
                 if (bestVideo == null) bestVideo = url
@@ -520,13 +525,13 @@ object CatalogSources {
                 genre = pre.subject.split(",").firstOrNull()?.trim().orEmpty(),
                 releaseDate = pre.date,
                 durationSec = media?.durationSec ?: 0,
-                artworkUrl = "https://archive.org/services/img/${encode(pre.identifier)}",
+                artworkUrl = "https://archive.org/services/img/${encodePath(pre.identifier)}",
                 kind = kind,
                 primarySource = ProviderId.ARCHIVE,
                 sources = listOf(ProviderId.ARCHIVE),
                 sourceTrackIds = mapOf(ProviderId.ARCHIVE to pre.identifier),
                 archiveIdentifier = pre.identifier,
-                sourceUrl = "https://archive.org/details/${encode(pre.identifier)}",
+                sourceUrl = "https://archive.org/details/${encodePath(pre.identifier)}",
                 previewUrl = media?.previewUrl,
                 previewType = media?.previewType,
                 availability = when {
@@ -611,5 +616,53 @@ object CatalogSources {
         }
         val hasMore = total > 0 && offset + recordings.length() < total
         return bucket(status, items, hasMore)
+    }
+
+    // ---- Fresh URL resolution at download time ----
+
+    suspend fun resolveArchiveDownloadUrl(identifier: String, kind: OptionKind): String? {
+        if (!isValidArchiveId(identifier)) return null
+        return try {
+            val meta = fetchJson("https://archive.org/metadata/${encodePath(identifier)}", 8000)
+            val files = meta.optJSONArray("files") ?: JSONArray()
+            val candidates = mutableListOf<JSONObject>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                if (f.optString("source") == "private") continue
+                val name = f.optString("name")
+                val matches = if (kind == OptionKind.AUDIO) {
+                    name.endsWith(".mp3", true)
+                } else {
+                    name.endsWith(".mp4", true)
+                }
+                if (matches) candidates.add(f)
+            }
+            val chosen = if (kind == OptionKind.AUDIO) {
+                candidates.minByOrNull { kotlin.math.abs((it.optString("bitrate").toDoubleOrNull() ?: 0.0) - 128.0) }
+            } else {
+                candidates.minByOrNull { kotlin.math.abs((it.optString("height").toIntOrNull() ?: 480) - 360) }
+            }
+            chosen?.let { f ->
+                "https://archive.org/download/${encodePath(identifier)}/${encodePath(f.optString("name"))}"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun resolveDeezerPreviewUrl(trackId: String): String? = try {
+        val json = fetchJson("https://api.deezer.com/track/${encodePath(trackId)}", 8000)
+        json.optString("preview").takeIf { it.startsWith("https://") }
+    } catch (_: Exception) {
+        null
+    }
+
+    suspend fun resolveItunesPreviewUrl(trackId: String): String? = try {
+        val json = fetchJson("https://itunes.apple.com/lookup?id=${encodeQuery(trackId)}", 8000)
+        val results = json.optJSONArray("results") ?: JSONArray()
+        val row = results.optJSONObject(0)
+        row?.optString("previewUrl")?.takeIf { it.startsWith("https://") }
+    } catch (_: Exception) {
+        null
     }
 }

@@ -8,6 +8,7 @@ import com.sikoro.videomusicdownloader.model.DownloadItem
 import com.sikoro.videomusicdownloader.model.DownloadStatus
 import com.sikoro.videomusicdownloader.model.FormatOption
 import com.sikoro.videomusicdownloader.model.OptionKind
+import com.sikoro.videomusicdownloader.model.ProviderId
 import com.sikoro.videomusicdownloader.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -192,8 +193,69 @@ class DownloadManager(private val context: Context, private val storage: Storage
         }
     }
 
-    private fun performDownload(item: DownloadItem): String {
-        val connection = URL(item.option.url).openConnection() as HttpURLConnection
+    private suspend fun performDownload(item: DownloadItem): String {
+        val archiveId = if (item.source == ProviderId.ARCHIVE) archiveIdentifierFrom(item) else null
+        val firstFresh = resolveFreshUrl(item)
+        var url = firstFresh ?: item.option.url
+        var attempts = 0
+        while (true) {
+            try {
+                return downloadToFile(item, url)
+            } catch (e: IOException) {
+                val is404 = e.message?.contains("HTTP 404") == true
+                if (attempts == 0 && is404) {
+                    attempts++
+                    val retryUrl = if (archiveId != null) {
+                        CatalogSources.resolveArchiveDownloadUrl(archiveId, item.option.kind)
+                    } else {
+                        resolveFreshUrl(item)
+                    }
+                    if (!retryUrl.isNullOrBlank() && retryUrl != url) {
+                        url = retryUrl
+                        continue
+                    }
+                }
+                throw e
+            }
+        }
+    }
+
+    private suspend fun resolveFreshUrl(item: DownloadItem): String? {
+        return when (item.source) {
+            ProviderId.ARCHIVE -> {
+                val id = archiveIdentifierFrom(item) ?: return null
+                CatalogSources.resolveArchiveDownloadUrl(id, item.option.kind)
+            }
+            ProviderId.DEEZER -> {
+                val trackId = item.trackId.removePrefix("deezer:").ifBlank { item.option.id.removePrefix("dz-prev-") }
+                if (trackId.isBlank()) null else CatalogSources.resolveDeezerPreviewUrl(trackId)
+            }
+            ProviderId.ITUNES, ProviderId.ITUNES_VIDEO -> {
+                val trackId = item.trackId
+                    .removePrefix("itunes:")
+                    .removePrefix("itunes_video:")
+                    .ifBlank { item.option.id.removePrefix("it-prev-").removePrefix("itv-prev-") }
+                if (trackId.isBlank()) null else CatalogSources.resolveItunesPreviewUrl(trackId)
+            }
+            else -> null
+        }
+    }
+
+    private fun archiveIdentifierFrom(item: DownloadItem): String? {
+        if (item.trackId.startsWith("archive:")) {
+            return item.trackId.removePrefix("archive:").takeIf { it.isNotBlank() }
+        }
+        val match = Regex("archive\\.org/download/([^/]+)/", RegexOption.IGNORE_CASE).find(item.option.url)
+        val encoded = match?.groupValues?.get(1) ?: return null
+        return try {
+            java.net.URLDecoder.decode(encoded, "UTF-8")
+        } catch (_: Exception) {
+            encoded
+        }
+    }
+
+    private fun downloadToFile(item: DownloadItem, url: String): String {
+        val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 20_000
         connection.readTimeout = 30_000
         connection.instanceFollowRedirects = true
