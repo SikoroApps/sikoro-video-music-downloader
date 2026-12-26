@@ -1,0 +1,615 @@
+package com.sikoro.videomusicdownloader.data
+
+import com.sikoro.videomusicdownloader.logic.ClassifiableItem
+import com.sikoro.videomusicdownloader.logic.MusicFilter
+import com.sikoro.videomusicdownloader.logic.SearchEngine
+import com.sikoro.videomusicdownloader.logic.SearchQuery
+import com.sikoro.videomusicdownloader.model.ClassificationStatus
+import com.sikoro.videomusicdownloader.model.DownloadAvailability
+import com.sikoro.videomusicdownloader.model.FormatOption
+import com.sikoro.videomusicdownloader.model.MediaFormat
+import com.sikoro.videomusicdownloader.model.MediaKind
+import com.sikoro.videomusicdownloader.model.OptionKind
+import com.sikoro.videomusicdownloader.model.ProviderId
+import com.sikoro.videomusicdownloader.model.ProviderStatus
+import com.sikoro.videomusicdownloader.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+
+data class ProviderResult(
+    val status: ProviderStatus,
+    val tracks: List<Track>,
+    val uncertain: List<Track>,
+    val excluded: List<Track>
+)
+
+class SourceHttpException(message: String, val statusCode: Int = -1) : IOException(message)
+
+/**
+ * Free music catalogue clients. No API key is needed for any source here.
+ * Jamendo was dropped because it needs a client id; Gemini was never used by the web server.
+ */
+object CatalogSources {
+    private const val USER_AGENT = "SikoroVideoMusicDownloader/1.0 (Android)"
+
+    private suspend fun fetchJson(url: String, timeoutMs: Int = 9000): JSONObject = withContext(Dispatchers.IO) {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
+        connection.requestMethod = "GET"
+        connection.setRequestProperty("User-Agent", USER_AGENT)
+        connection.setRequestProperty("Accept", "application/json")
+        try {
+            val code = connection.responseCode
+            if (code == 429 || code == 503) {
+                throw SourceHttpException("Provider rate limited ($code)", code)
+            }
+            if (code !in 200..299) {
+                throw SourceHttpException("HTTP $code", code)
+            }
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun baseStatus(id: ProviderId, coverageName: String = id.label): ProviderStatus =
+        ProviderStatus(id = id, status = "searching")
+
+    private fun finalizeClassified(track: Track, hasExplicitMusicCategory: Boolean): Track {
+        val result = MusicFilter.classifyMusicItem(
+            ClassifiableItem(
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                genre = track.genre,
+                description = track.description ?: "",
+                collection = track.collection ?: "",
+                source = track.primarySource,
+                durationSec = track.durationSec,
+                mediaKind = track.kind,
+                hasExplicitMusicCategory = hasExplicitMusicCategory
+            )
+        )
+        return track.copy(
+            canonicalKey = SearchEngine.buildCanonicalKey(track),
+            classification = result.status,
+            classificationReasons = result.reasons
+        )
+    }
+
+    private fun bucket(status: ProviderStatus, items: List<Track>, hasMore: Boolean): ProviderResult {
+        val tracks = items.filter { it.classification == ClassificationStatus.CONFIRMED_MUSIC }
+        val uncertain = items.filter { it.classification == ClassificationStatus.UNCERTAIN }
+        val excluded = items.filter { it.classification == ClassificationStatus.EXCLUDED_NON_MUSIC }
+        return ProviderResult(
+            status = status.copy(
+                status = "complete",
+                collected = items.size,
+                acceptedMusic = tracks.size,
+                excludedCount = excluded.size,
+                uncertainCount = uncertain.size,
+                hasMore = hasMore
+            ),
+            tracks = tracks,
+            uncertain = uncertain,
+            excluded = excluded
+        )
+    }
+
+    private fun errorResult(status: ProviderStatus, error: Throwable): ProviderResult {
+        val code = (error as? SourceHttpException)?.statusCode
+        val state = if (code == 429 || code == 503) "rate_limited" else "error"
+        val message = (error as? SourceHttpException)?.message ?: "Provider unreachable."
+        return ProviderResult(status.copy(status = state, message = message), emptyList(), emptyList(), emptyList())
+    }
+
+    suspend fun search(id: ProviderId, query: String, page: Int): ProviderResult = try {
+        when (id) {
+            ProviderId.DEEZER -> searchDeezer(query, page)
+            ProviderId.ITUNES -> searchItunesSongs(query, page)
+            ProviderId.ITUNES_VIDEO -> searchItunesVideos(query, page)
+            ProviderId.ARCHIVE -> searchInternetArchive(query, page)
+            ProviderId.MUSICBRAINZ -> searchMusicBrainz(query, page)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        errorResult(baseStatus(id), e)
+    }
+
+    // ---- Deezer (free search API, 30 second previews) ----
+
+    private suspend fun searchDeezer(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.DEEZER)
+        val limit = 50
+        val index = (page - 1) * limit
+        val url = "https://api.deezer.com/search?q=${encode(query)}&limit=$limit&index=$index"
+        val json = fetchJson(url, 8500)
+        if (json.has("error")) {
+            val err = json.optJSONObject("error")
+            val code = err?.optInt("code", 0) ?: 0
+            return ProviderResult(
+                status.copy(
+                    status = if (code == 4) "rate_limited" else "error",
+                    message = err?.optString("message") ?: "Deezer API error."
+                ),
+                emptyList(), emptyList(), emptyList()
+            )
+        }
+        val data = json.optJSONArray("data") ?: JSONArray()
+        val total = if (json.has("total")) json.optInt("total") else null
+        val items = mutableListOf<Track>()
+        for (i in 0 until data.length()) {
+            val row = data.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { "Untitled" }
+            val artist = row.optJSONObject("artist")?.optString("name").orEmpty().ifBlank { "Unknown Artist" }
+            val albumObj = row.optJSONObject("album")
+            val album = albumObj?.optString("title").orEmpty().ifBlank { "Single" }
+            val preview = row.optString("preview").takeIf { it.startsWith("https://") }
+            val options = if (preview != null) listOf(
+                FormatOption(
+                    id = "dz-prev-${row.optString("id")}",
+                    kind = OptionKind.AUDIO,
+                    format = MediaFormat.MP3,
+                    qualityLabel = "MP3 Preview · 128kbps (30s)",
+                    bitrateKbps = 128,
+                    isPreviewOnly = true,
+                    url = preview,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title (Preview)")}.mp3",
+                    licenseNote = "Authorized 30-second MP3 preview from Deezer"
+                )
+            ) else emptyList()
+
+            val track = Track(
+                id = "deezer:${row.optString("id")}",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = album,
+                durationSec = row.optInt("duration", 0),
+                artworkUrl = albumObj?.optString("cover_big")
+                    ?: albumObj?.optString("cover_medium")
+                    ?: albumObj?.optString("cover").orEmpty(),
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.DEEZER,
+                sources = listOf(ProviderId.DEEZER),
+                sourceTrackIds = mapOf(ProviderId.DEEZER to row.optString("id")),
+                sourceUrl = row.optString("link").takeIf { it.isNotBlank() },
+                previewUrl = preview,
+                previewType = if (preview != null) OptionKind.AUDIO else null,
+                previewDurationSec = if (preview != null) 30 else null,
+                availability = if (preview != null) DownloadAvailability.AUTHORIZED_PREVIEW else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        val hasMore = json.optString("next").isNotBlank() || (total != null && index + data.length() < total)
+        return bucket(status, items, hasMore)
+    }
+
+    // ---- iTunes Search API (free, 30 second audio previews and video previews) ----
+
+    private fun highResArtwork(url: String): String =
+        url.replace("100x100bb", "600x600bb").replace("60x60bb", "600x600bb").replace("30x30bb", "600x600bb")
+
+    private suspend fun searchItunesSongs(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.ITUNES)
+        val limit = 100
+        val offset = (page - 1) * limit
+        val url = "https://itunes.apple.com/search?term=${encode(query)}&entity=song&limit=$limit&offset=$offset"
+        val json = fetchJson(url, 8500)
+        val results = json.optJSONArray("results") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            if (row.optString("wrapperType") != "track") continue
+            val kind = row.optString("kind")
+            if (kind.isNotBlank() && kind != "song") continue
+            val title = row.optString("trackName").ifBlank { "Untitled" }
+            val artist = row.optString("artistName").ifBlank { "Unknown Artist" }
+            val album = row.optString("collectionName").ifBlank { "Single" }
+            val preview = row.optString("previewUrl").takeIf { it.startsWith("https://") }
+            val trackId = row.optString("trackId")
+            val options = if (preview != null) listOf(
+                FormatOption(
+                    id = "it-prev-$trackId",
+                    kind = OptionKind.AUDIO,
+                    format = MediaFormat.M4A,
+                    qualityLabel = "M4A Preview · AAC (30s)",
+                    bitrateKbps = 256,
+                    isPreviewOnly = true,
+                    url = preview,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title (Preview)")}.m4a",
+                    licenseNote = "Authorized 30-second audio preview from iTunes"
+                )
+            ) else emptyList()
+            val track = Track(
+                id = "itunes:$trackId",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = album,
+                genre = row.optString("primaryGenreName"),
+                releaseDate = row.optString("releaseDate"),
+                durationSec = (row.optLong("trackTimeMillis", 0) / 1000).toInt(),
+                artworkUrl = highResArtwork(row.optString("artworkUrl100")),
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.ITUNES,
+                sources = listOf(ProviderId.ITUNES),
+                sourceTrackIds = mapOf(ProviderId.ITUNES to trackId),
+                sourceUrl = row.optString("trackViewUrl").takeIf { it.isNotBlank() },
+                previewUrl = preview,
+                previewType = if (preview != null) OptionKind.AUDIO else null,
+                previewDurationSec = if (preview != null) 30 else null,
+                availability = if (preview != null) DownloadAvailability.AUTHORIZED_PREVIEW else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        val hasMore = results.length() >= limit && offset + limit < 1000
+        return bucket(status, items, hasMore)
+    }
+
+    private suspend fun searchItunesVideos(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.ITUNES_VIDEO)
+        val limit = 30
+        val offset = (page - 1) * limit
+        val url = "https://itunes.apple.com/search?term=${encode(query)}&entity=musicVideo&limit=$limit&offset=$offset"
+        val json = fetchJson(url, 8000)
+        val results = json.optJSONArray("results") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            val title = row.optString("trackName").ifBlank { "Untitled Video" }
+            val artist = row.optString("artistName").ifBlank { "Unknown Artist" }
+            val preview = row.optString("previewUrl").takeIf { it.startsWith("https://") }
+            val trackId = row.optString("trackId")
+            val options = if (preview != null) listOf(
+                FormatOption(
+                    id = "itv-prev-$trackId",
+                    kind = OptionKind.VIDEO,
+                    format = MediaFormat.MP4,
+                    qualityLabel = "MP4 Video Preview",
+                    isPreviewOnly = true,
+                    url = preview,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title (Video Preview)")}.mp4",
+                    licenseNote = "Authorized video preview clip from iTunes"
+                )
+            ) else emptyList()
+            val track = Track(
+                id = "itunes_video:$trackId",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = row.optString("collectionName").ifBlank { "Music Video" },
+                genre = row.optString("primaryGenreName"),
+                releaseDate = row.optString("releaseDate"),
+                durationSec = (row.optLong("trackTimeMillis", 0) / 1000).toInt(),
+                artworkUrl = highResArtwork(row.optString("artworkUrl100")),
+                kind = MediaKind.MUSIC_VIDEO,
+                primarySource = ProviderId.ITUNES_VIDEO,
+                sources = listOf(ProviderId.ITUNES_VIDEO),
+                sourceTrackIds = mapOf(ProviderId.ITUNES_VIDEO to trackId),
+                sourceUrl = row.optString("trackViewUrl").takeIf { it.isNotBlank() },
+                previewUrl = preview,
+                previewType = if (preview != null) OptionKind.VIDEO else null,
+                previewDurationSec = if (preview != null) 30 else null,
+                availability = if (preview != null) DownloadAvailability.AUTHORIZED_PREVIEW else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        return bucket(status, items, results.length() >= limit)
+    }
+
+    // ---- Internet Archive (free, real full MP3 and MP4 downloads) ----
+
+    private fun archiveDuration(raw: Any?): Int {
+        return when (raw) {
+            is Number -> raw.toDouble().toInt()
+            is String -> {
+                if (raw.contains(":")) {
+                    val parts = raw.split(":").map { it.toIntOrNull() ?: 0 }
+                    when (parts.size) {
+                        3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+                        2 -> parts[0] * 60 + parts[1]
+                        else -> 0
+                    }
+                } else raw.toDoubleOrNull()?.toInt() ?: 0
+            }
+            else -> 0
+        }
+    }
+
+    private data class ArchiveMedia(
+        val options: List<FormatOption>,
+        val previewUrl: String? = null,
+        val previewType: OptionKind? = null,
+        val durationSec: Int = 0,
+        val kindHint: MediaKind? = null
+    )
+
+    private fun isValidArchiveId(id: String): Boolean =
+        Regex("^[A-Za-z0-9._-]{1,180}$").matches(id) && !id.contains("..")
+
+    private suspend fun resolveArchiveMedia(identifier: String, title: String, artist: String): ArchiveMedia {
+        if (!isValidArchiveId(identifier)) return ArchiveMedia(emptyList())
+        return try {
+            val meta = fetchJson("https://archive.org/metadata/${encode(identifier)}", 8000)
+            val files = meta.optJSONArray("files") ?: JSONArray()
+            val mp3Files = mutableListOf<JSONObject>()
+            val mp4Files = mutableListOf<JSONObject>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                if (f.optString("source") == "private") continue
+                val name = f.optString("name")
+                if (name.endsWith(".mp3", true)) mp3Files.add(f)
+                else if (name.endsWith(".mp4", true)) mp4Files.add(f)
+            }
+            val options = mutableListOf<FormatOption>()
+            var bestAudio: String? = null
+            var bestVideo: String? = null
+            var durationSec = 0
+
+            val sortedMp3 = mp3Files.sortedBy { kotlin.math.abs((it.optString("bitrate").toDoubleOrNull() ?: 0.0) - 128.0) }
+            sortedMp3.firstOrNull()?.let { f ->
+                val name = f.optString("name")
+                val url = "https://archive.org/download/${encode(identifier)}/${encode(name)}"
+                val bitrate = f.optString("bitrate").toDoubleOrNull()?.toInt() ?: 128
+                if (durationSec == 0) durationSec = archiveDuration(f.opt("length"))
+                bestAudio = url
+                options.add(
+                    FormatOption(
+                        id = "ia-mp3-$identifier",
+                        kind = OptionKind.AUDIO,
+                        format = MediaFormat.MP3,
+                        qualityLabel = "${bitrate}kbps MP3",
+                        bitrateKbps = bitrate,
+                        isPreviewOnly = false,
+                        url = url,
+                        filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.mp3",
+                        sizeBytes = f.optString("size").toLongOrNull(),
+                        licenseNote = "Public or archived full audio file on Internet Archive"
+                    )
+                )
+            }
+
+            val sortedMp4 = mp4Files.sortedBy { kotlin.math.abs((it.optString("height").toIntOrNull() ?: 480) - 360) }
+            for (f in sortedMp4.take(2)) {
+                val name = f.optString("name")
+                val url = "https://archive.org/download/${encode(identifier)}/${encode(name)}"
+                val height = f.optString("height").toIntOrNull()
+                if (durationSec == 0) durationSec = archiveDuration(f.opt("length"))
+                if (bestVideo == null) bestVideo = url
+                options.add(
+                    FormatOption(
+                        id = "ia-mp4-$identifier-${height ?: "std"}",
+                        kind = OptionKind.VIDEO,
+                        format = MediaFormat.MP4,
+                        qualityLabel = if (height != null) "${height}p MP4" else "MP4 Video",
+                        resolutionHeight = height,
+                        isPreviewOnly = false,
+                        url = url,
+                        filename = "${SearchEngine.sanitizeFilename("$artist - $title${if (height != null) " (${height}p)" else ""}")}.mp4",
+                        sizeBytes = f.optString("size").toLongOrNull(),
+                        licenseNote = "Public or archived full video file on Internet Archive"
+                    )
+                )
+            }
+
+            if (bestVideo != null && bestAudio == null) {
+                ArchiveMedia(options, bestVideo, OptionKind.VIDEO, durationSec, MediaKind.MUSIC_VIDEO)
+            } else {
+                ArchiveMedia(
+                    options = options,
+                    previewUrl = bestAudio ?: bestVideo,
+                    previewType = if (bestAudio != null) OptionKind.AUDIO else if (bestVideo != null) OptionKind.VIDEO else null,
+                    durationSec = durationSec,
+                    kindHint = if (mp4Files.isNotEmpty() && mp3Files.isEmpty()) MediaKind.MUSIC_VIDEO else MediaKind.SONG
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ArchiveMedia(emptyList())
+        }
+    }
+
+    private fun archiveString(doc: JSONObject, key: String): String {
+        val value = doc.opt(key) ?: return ""
+        return when (value) {
+            is JSONArray -> (0 until value.length()).joinToString(", ") { value.optString(it) }
+            else -> value.toString()
+        }
+    }
+
+    private suspend fun searchInternetArchive(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.ARCHIVE)
+        val rowsPerPage = 12
+        val lucene = SearchQuery.archiveLuceneQuery(query)
+        val url = buildString {
+            append("https://archive.org/advancedsearch.php?q=")
+            append(encode(lucene))
+            append("&output=json&rows=$rowsPerPage&page=$page&sort=")
+            append(encode("downloads desc"))
+            for (field in listOf("identifier", "title", "creator", "mediatype", "date", "subject", "collection", "description")) {
+                append("&fl[]=").append(encode(field))
+            }
+        }
+        val json = fetchJson(url, 9000)
+        val response = json.optJSONObject("response") ?: JSONObject()
+        val docs = response.optJSONArray("docs") ?: JSONArray()
+        val found = response.optInt("numFound", 0)
+
+        data class PreItem(
+            val identifier: String,
+            val title: String,
+            val artist: String,
+            val collection: String,
+            val subject: String,
+            val description: String,
+            val date: String,
+            val kind: MediaKind,
+            val preClassification: ClassificationStatus
+        )
+
+        val preItems = mutableListOf<PreItem>()
+        for (i in 0 until docs.length()) {
+            val doc = docs.optJSONObject(i) ?: continue
+            val identifier = doc.optString("identifier")
+            if (identifier.isBlank()) continue
+            val title = archiveString(doc, "title").ifBlank { identifier }
+            val artist = archiveString(doc, "creator").ifBlank { "Internet Archive Contributor" }
+            val collection = archiveString(doc, "collection")
+            val subject = archiveString(doc, "subject")
+            val description = archiveString(doc, "description")
+            val kind = if (doc.optString("mediatype") == "movies") MediaKind.MUSIC_VIDEO else MediaKind.SONG
+            val pre = MusicFilter.classifyMusicItem(
+                ClassifiableItem(
+                    title = title,
+                    artist = artist,
+                    genre = subject,
+                    collection = collection,
+                    description = description,
+                    source = ProviderId.ARCHIVE,
+                    mediaKind = kind
+                )
+            )
+            preItems.add(PreItem(identifier, title, artist, collection, subject, description, doc.optString("date"), kind, pre.status))
+        }
+
+        val resolved = mutableMapOf<String, ArchiveMedia>()
+        coroutineScope {
+            preItems.filter { it.preClassification != ClassificationStatus.EXCLUDED_NON_MUSIC }
+                .take(8)
+                .map { item ->
+                    async {
+                        val media = resolveArchiveMedia(item.identifier, item.title, item.artist)
+                        synchronized(resolved) { resolved[item.identifier] = media }
+                    }
+                }.awaitAll()
+        }
+
+        val items = preItems.map { pre ->
+            val media = resolved[pre.identifier]
+            val options = media?.options ?: emptyList()
+            val hasFullAudio = options.any { it.kind == OptionKind.AUDIO && !it.isPreviewOnly }
+            val hasFullVideo = options.any { it.kind == OptionKind.VIDEO && !it.isPreviewOnly }
+            val kind = media?.kindHint ?: pre.kind
+            val track = Track(
+                id = "archive:${pre.identifier}",
+                title = pre.title,
+                artist = pre.artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(pre.title, pre.artist),
+                album = pre.collection.split(",").firstOrNull()?.trim().orEmpty().ifBlank { "Internet Archive" },
+                genre = pre.subject.split(",").firstOrNull()?.trim().orEmpty(),
+                releaseDate = pre.date,
+                durationSec = media?.durationSec ?: 0,
+                artworkUrl = "https://archive.org/services/img/${encode(pre.identifier)}",
+                kind = kind,
+                primarySource = ProviderId.ARCHIVE,
+                sources = listOf(ProviderId.ARCHIVE),
+                sourceTrackIds = mapOf(ProviderId.ARCHIVE to pre.identifier),
+                archiveIdentifier = pre.identifier,
+                sourceUrl = "https://archive.org/details/${encode(pre.identifier)}",
+                previewUrl = media?.previewUrl,
+                previewType = media?.previewType,
+                availability = when {
+                    hasFullAudio -> DownloadAvailability.FREE_FULL_AUDIO
+                    hasFullVideo -> DownloadAvailability.FREE_FULL_VIDEO
+                    else -> DownloadAvailability.METADATA_ONLY
+                },
+                downloadOptions = options,
+                description = pre.description.take(400),
+                collection = pre.collection
+            )
+            finalizeClassified(track, false)
+        }
+        val hasMore = page * rowsPerPage < found && page < 10
+        return bucket(status, items, hasMore)
+    }
+
+    // ---- MusicBrainz (free metadata index, no audio files) ----
+
+    private suspend fun searchMusicBrainz(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.MUSICBRAINZ)
+        val limit = 50
+        val offset = (page - 1) * limit
+        val url = "https://musicbrainz.org/ws/2/recording/?query=${encode(query)}&fmt=json&limit=$limit&offset=$offset"
+        val json = try {
+            fetchJson(url, 8000)
+        } catch (e: SourceHttpException) {
+            if (e.statusCode == 503) {
+                delay(750)
+                fetchJson(url, 8000)
+            } else throw e
+        }
+        val recordings = json.optJSONArray("recordings") ?: JSONArray()
+        val total = json.optInt("count", 0)
+        val items = mutableListOf<Track>()
+        for (i in 0 until recordings.length()) {
+            val rec = recordings.optJSONObject(i) ?: continue
+            val title = rec.optString("title").ifBlank { "Untitled" }
+            val credits = rec.optJSONArray("artist-credit")
+            val artist = buildString {
+                if (credits != null) {
+                    for (c in 0 until credits.length()) {
+                        val credit = credits.optJSONObject(c) ?: continue
+                        append(credit.optString("name").ifBlank { credit.optJSONObject("artist")?.optString("name").orEmpty() })
+                        append(credit.optString("joinphrase"))
+                    }
+                }
+            }.trim().ifBlank { "Unknown Artist" }
+            val firstRelease = rec.optJSONArray("releases")?.optJSONObject(0)
+            val tags = rec.optJSONArray("tags")
+            var topTag = ""
+            var topCount = -1
+            if (tags != null) {
+                for (t in 0 until tags.length()) {
+                    val tag = tags.optJSONObject(t) ?: continue
+                    val count = tag.optInt("count", 0)
+                    if (count > topCount) {
+                        topCount = count
+                        topTag = tag.optString("name")
+                    }
+                }
+            }
+            val id = rec.optString("id")
+            val track = Track(
+                id = "musicbrainz:$id",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = firstRelease?.optString("title").orEmpty().ifBlank { "Unknown Album" },
+                genre = topTag,
+                releaseDate = rec.optString("first-release-date").ifBlank { firstRelease?.optString("date").orEmpty() },
+                durationSec = (rec.optLong("length", 0) / 1000).toInt(),
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.MUSICBRAINZ,
+                sources = listOf(ProviderId.MUSICBRAINZ),
+                sourceTrackIds = mapOf(ProviderId.MUSICBRAINZ to id),
+                sourceUrl = "https://musicbrainz.org/recording/${encode(id)}",
+                availability = DownloadAvailability.METADATA_ONLY,
+                downloadOptions = emptyList()
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        val hasMore = total > 0 && offset + recordings.length() < total
+        return bucket(status, items, hasMore)
+    }
+}
