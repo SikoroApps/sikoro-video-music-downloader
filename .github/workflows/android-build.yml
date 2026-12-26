@@ -25,13 +25,20 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform and build tools
+      - name: Accept Android SDK licenses
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Android SDK at $SDK_ROOT"
+          SM=$(command -v sdkmanager || true)
+          if [ -z "$SM" ]; then
+            SM=$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)
+          fi
+          if [ -n "$SM" ]; then
+            echo "using $SM"
+            yes | "$SM" --licenses > /dev/null 2>&1 || true
+          else
+            echo "sdkmanager not found, using the platform already on the runner"
+          fi
 
       - name: Generate debug keystore
         run: |
