@@ -71,10 +71,15 @@ object SearchEngine {
 
     private fun sourcePriority(id: ProviderId): Int = when (id) {
         ProviderId.ARCHIVE -> 5
-        ProviderId.DEEZER -> 3
-        ProviderId.ITUNES -> 2
-        ProviderId.ITUNES_VIDEO -> 2
-        ProviderId.MUSICBRAINZ -> 1
+        ProviderId.DEEZER -> 4
+        ProviderId.ITUNES -> 3
+        ProviderId.ITUNES_VIDEO -> 3
+        ProviderId.AUDIUS -> 3
+        ProviderId.YTMUSIC -> 2
+        ProviderId.YTVIDEO -> 2
+        ProviderId.OPENVERSE -> 1
+        ProviderId.WIKIMEDIA -> 1
+        ProviderId.MUSICBRAINZ -> 0
     }
 
     private fun availabilityPriority(a: DownloadAvailability): Int = when (a) {
@@ -149,6 +154,36 @@ object SearchEngine {
         }
         return buckets.values.flatten() to duplicatesRemoved
     }
+
+    /** Keeps the first occurrence of each song, ordered by the supplied provider order. */
+    fun deduplicateByProviderOrder(
+        tracks: List<Track>,
+        providerOrder: List<ProviderId> = ProviderId.entries.toList()
+    ): Pair<List<Track>, Int> {
+        val priority = providerOrder.withIndex().associate { it.value to it.index }
+        val ordered = tracks.sortedBy { priority[it.primarySource] ?: Int.MAX_VALUE }
+        val seen = LinkedHashSet<String>()
+        val kept = mutableListOf<Track>()
+        var removed = 0
+        for (track in ordered) {
+            val key = track.canonicalKey.ifEmpty { buildCanonicalKey(track) }
+            if (!seen.add(key)) {
+                removed += 1
+                continue
+            }
+            kept.add(track.copy(canonicalKey = key))
+        }
+        return kept to removed
+    }
+
+    fun deduplicateTracks(tracks: List<Track>, providerOrder: List<ProviderId>): Pair<List<Track>, Int> =
+        deduplicateByProviderOrder(tracks, providerOrder)
+
+    fun deduplicateByProvider(tracks: List<Track>, providerOrder: List<ProviderId> = ProviderId.entries.toList()): Pair<List<Track>, Int> =
+        deduplicateByProviderOrder(tracks, providerOrder)
+
+    fun deduplicateTracksByProviderOrder(tracks: List<Track>, providerOrder: List<ProviderId> = ProviderId.entries.toList()): Pair<List<Track>, Int> =
+        deduplicateByProviderOrder(tracks, providerOrder)
 
     fun matchesQueryRelevance(track: Track, query: String): Int {
         val q = normalizeText(query)

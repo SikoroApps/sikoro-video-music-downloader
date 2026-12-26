@@ -206,6 +206,19 @@ class SearchEngineTest {
     }
 
     @Test
+    fun keepsFirstProviderInFixedOrderAndRemovesDuplicateSongs() {
+        val deezer = baseTrack(id = "dz", primarySource = ProviderId.DEEZER)
+        val archive = baseTrack(id = "ia", primarySource = ProviderId.ARCHIVE)
+        val (tracks, removed) = SearchEngine.deduplicateByProviderOrder(
+            listOf(archive, deezer),
+            listOf(ProviderId.DEEZER, ProviderId.ARCHIVE)
+        )
+        assertEquals(1, tracks.size)
+        assertEquals(ProviderId.DEEZER, tracks[0].primarySource)
+        assertEquals(1, removed)
+    }
+
+    @Test
     fun searchCacheExpiresEntriesAfterTtl() {
         val cache = SearchCache(ttlMillis = 1000L, maxEntries = 2)
         cache.set("a", "value-a", now = 0L)

@@ -1,10 +1,15 @@
 package com.sikoro.videomusicdownloader.model
 
 enum class ProviderId(val label: String, val shortLabel: String) {
+    DEEZER("Deezer", "Deezer"),
     ITUNES("iTunes Audio", "iTunes"),
     ITUNES_VIDEO("iTunes Video", "iTunes Video"),
-    DEEZER("Deezer", "Deezer"),
+    AUDIUS("Audius", "Audius"),
+    YTMUSIC("YouTube Music", "YT Music"),
+    YTVIDEO("YouTube Video", "YT Video"),
     ARCHIVE("Internet Archive", "Archive.org"),
+    OPENVERSE("Openverse Audio", "Openverse"),
+    WIKIMEDIA("Wikimedia Commons", "Wikimedia"),
     MUSICBRAINZ("MusicBrainz", "MusicBrainz")
 }
 

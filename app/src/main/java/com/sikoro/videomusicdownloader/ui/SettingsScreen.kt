@@ -112,6 +112,11 @@ fun SettingsScreen(vm: MainViewModel) {
                         ProviderId.ITUNES -> "Search and authorized 30-second M4A previews. No key needed."
                         ProviderId.ITUNES_VIDEO -> "Music video search and video preview clips. No key needed."
                         ProviderId.ARCHIVE -> "Public music and concert videos with real full MP3 and MP4 files. No key needed."
+                        ProviderId.AUDIUS -> "Free streaming catalogue with full tracks. No key needed."
+                        ProviderId.YTMUSIC -> "YouTube Music search via free API. No key needed."
+                        ProviderId.YTVIDEO -> "YouTube video search via free API. No key needed."
+                        ProviderId.OPENVERSE -> "Creative Commons audio files. No key needed."
+                        ProviderId.WIKIMEDIA -> "Wikimedia Commons audio and video files. No key needed."
                         ProviderId.MUSICBRAINZ -> "Open recording metadata only. No audio files. No key needed."
                     },
                     checked = vm.settings.enabledSources[id] ?: true,

@@ -27,7 +27,7 @@ class SearchRepository {
         }
 
         val allTracks = results.flatMap { it.tracks }
-        val (deduped, duplicatesRemoved) = SearchEngine.deduplicateTracks(allTracks)
+        val (deduped, duplicatesRemoved) = SearchEngine.deduplicateByProviderOrder(allTracks, sources)
         val response = SearchResponse(
             query = cleanQuery,
             page = safePage,

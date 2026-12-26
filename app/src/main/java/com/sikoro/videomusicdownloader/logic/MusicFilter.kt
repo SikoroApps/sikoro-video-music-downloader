@@ -70,7 +70,9 @@ object MusicFilter {
 
     private fun isExplicitlyMusicSource(source: ProviderId): Boolean =
         source == ProviderId.ITUNES || source == ProviderId.ITUNES_VIDEO ||
-            source == ProviderId.DEEZER || source == ProviderId.MUSICBRAINZ
+            source == ProviderId.DEEZER || source == ProviderId.MUSICBRAINZ ||
+            source == ProviderId.AUDIUS || source == ProviderId.YTMUSIC ||
+            source == ProviderId.YTVIDEO
 
     fun classifyMusicItem(item: ClassifiableItem): ClassificationResult {
         val title = item.title.trim()

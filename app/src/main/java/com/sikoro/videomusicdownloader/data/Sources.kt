@@ -128,7 +128,12 @@ object CatalogSources {
             ProviderId.DEEZER -> searchDeezer(query, page)
             ProviderId.ITUNES -> searchItunesSongs(query, page)
             ProviderId.ITUNES_VIDEO -> searchItunesVideos(query, page)
+            ProviderId.AUDIUS -> searchAudius(query, page)
+            ProviderId.YTMUSIC -> searchYouTubeMusic(query, page)
+            ProviderId.YTVIDEO -> searchYouTubeVideo(query, page)
             ProviderId.ARCHIVE -> searchInternetArchive(query, page)
+            ProviderId.OPENVERSE -> searchOpenverse(query, page)
+            ProviderId.WIKIMEDIA -> searchWikimedia(query, page)
             ProviderId.MUSICBRAINZ -> searchMusicBrainz(query, page)
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -664,5 +669,304 @@ object CatalogSources {
         row?.optString("previewUrl")?.takeIf { it.startsWith("https://") }
     } catch (_: Exception) {
         null
+    }
+
+    // ---- Audius (free streaming catalogue) ----
+
+    private suspend fun searchAudius(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.AUDIUS)
+        val limit = 20
+        val offset = (page - 1) * limit
+        val url = "https://api.audius.co/v1/tracks/search?query=${encodeQuery(query)}&limit=$limit&offset=$offset&sort_method=relevant"
+        val json = fetchJson(url, 9000)
+        val data = json.optJSONArray("data") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until data.length()) {
+            val row = data.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { "Untitled" }
+            val artist = row.optJSONObject("user")?.optString("name")?.ifBlank { null } ?: "Unknown Artist"
+            val id = row.optString("id").ifBlank { row.optString("track_id") }
+            val streamUrl = row.optJSONObject("stream")?.optString("url")?.takeIf { it.startsWith("https://") }
+            val artwork = row.optJSONObject("artwork")?.let { art ->
+                art.optString("480x480").ifBlank { art.optString("150x150") }
+            }?.takeIf { it.startsWith("https://") }.orEmpty()
+            val options = if (streamUrl != null) listOf(
+                FormatOption(
+                    id = "audius-stream-$id",
+                    kind = OptionKind.AUDIO,
+                    format = MediaFormat.MP3,
+                    qualityLabel = "MP3 Stream",
+                    isPreviewOnly = false,
+                    url = streamUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.mp3",
+                    licenseNote = "Free stream from Audius"
+                )
+            ) else emptyList()
+            val track = Track(
+                id = "audius:$id",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "Audius",
+                genre = row.optString("genre"),
+                durationSec = row.optInt("duration", 0),
+                artworkUrl = artwork,
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.AUDIUS,
+                sources = listOf(ProviderId.AUDIUS),
+                sourceTrackIds = mapOf(ProviderId.AUDIUS to id),
+                sourceUrl = "https://audius.co/tracks/$id".takeIf { id.isNotBlank() },
+                previewUrl = streamUrl,
+                previewType = if (streamUrl != null) OptionKind.AUDIO else null,
+                availability = if (streamUrl != null) DownloadAvailability.FREE_FULL_AUDIO else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        val hasMore = data.length() >= limit
+        return bucket(status, items, hasMore)
+    }
+
+    // ---- YouTube Music via X Casper (free, no key) ----
+
+    private suspend fun searchYouTubeMusic(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.YTMUSIC)
+        val url = "https://ytm.xcasper.space/api/search?q=${encodeQuery(query)}"
+        val json = fetchJson(url, 9000)
+        val results = json.optJSONArray("results")
+            ?: json.optJSONObject("result")?.optJSONArray("results")
+            ?: json.optJSONObject("data")?.optJSONArray("results")
+            ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { row.optString("name") }.ifBlank { "Untitled" }
+            val artist = row.optString("artist").ifBlank { row.optString("author") }.ifBlank { "Unknown Artist" }
+            val id = row.optString("videoId").ifBlank { row.optString("id") }
+            if (id.isBlank()) continue
+            val downloadUrl = "https://ytm.xcasper.space/api/download/$id"
+            val options = listOf(
+                FormatOption(
+                    id = "ytm-mp3-$id",
+                    kind = OptionKind.AUDIO,
+                    format = MediaFormat.MP3,
+                    qualityLabel = "MP3 · 128kbps",
+                    bitrateKbps = 128,
+                    isPreviewOnly = false,
+                    url = downloadUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.mp3",
+                    licenseNote = "YouTube Music stream via free API"
+                )
+            )
+            val track = Track(
+                id = "ytmusic:$id",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "YouTube Music",
+                durationSec = row.optInt("duration", 0),
+                artworkUrl = row.optString("thumbnail").ifBlank { row.optString("image") },
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.YTMUSIC,
+                sources = listOf(ProviderId.YTMUSIC),
+                sourceTrackIds = mapOf(ProviderId.YTMUSIC to id),
+                sourceUrl = "https://music.youtube.com/watch?v=$id",
+                previewUrl = downloadUrl,
+                previewType = OptionKind.AUDIO,
+                availability = DownloadAvailability.FREE_FULL_AUDIO,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        return bucket(status, items, false)
+    }
+
+    // ---- YouTube Video via X Casper (free, no key) ----
+
+    private suspend fun searchYouTubeVideo(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.YTVIDEO)
+        val url = "https://ytv.xcasper.space/api/search?q=${encodeQuery(query)}&type=video"
+        val json = fetchJson(url, 9000)
+        val results = json.optJSONArray("results")
+            ?: json.optJSONObject("data")?.optJSONArray("results")
+            ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { "Untitled Video" }
+            val artist = row.optString("channel").ifBlank { row.optString("author") }.ifBlank { "YouTube" }
+            val id = row.optString("id").ifBlank { row.optString("videoId") }
+            if (id.isBlank()) continue
+            val downloadUrl = "https://ytv.xcasper.space/api/download/$id?format=mp4&quality=360"
+            val options = listOf(
+                FormatOption(
+                    id = "ytv-mp4-$id",
+                    kind = OptionKind.VIDEO,
+                    format = MediaFormat.MP4,
+                    qualityLabel = "360p MP4",
+                    resolutionHeight = 360,
+                    isPreviewOnly = false,
+                    url = downloadUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.mp4",
+                    licenseNote = "YouTube video via free API"
+                )
+            )
+            val track = Track(
+                id = "ytvideo:$id",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "YouTube Video",
+                durationSec = row.optInt("duration", 0),
+                artworkUrl = row.optString("thumbnail").ifBlank { row.optString("image") },
+                kind = MediaKind.MUSIC_VIDEO,
+                primarySource = ProviderId.YTVIDEO,
+                sources = listOf(ProviderId.YTVIDEO),
+                sourceTrackIds = mapOf(ProviderId.YTVIDEO to id),
+                sourceUrl = "https://www.youtube.com/watch?v=$id",
+                previewUrl = downloadUrl,
+                previewType = OptionKind.VIDEO,
+                availability = DownloadAvailability.FREE_FULL_VIDEO,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        return bucket(status, items, false)
+    }
+
+    // ---- Openverse (free audio search) ----
+
+    private suspend fun searchOpenverse(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.OPENVERSE)
+        val url = "https://api.openverse.org/v1/audio/?q=${encodeQuery(query)}&page=$page&page_size=20"
+        val json = fetchJson(url, 9000)
+        val results = json.optJSONArray("results") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { "Untitled" }
+            val artist = row.optString("creator").ifBlank { "Openverse Contributor" }
+            val mediaUrl = row.optString("url").takeIf { it.startsWith("https://") } ?: continue
+            val ext = mediaUrl.substringAfterLast('.').lowercase().substringBefore('?')
+            val isVideo = ext == "mp4" || ext == "webm" || ext == "mov"
+            val kind = if (isVideo) MediaKind.MUSIC_VIDEO else MediaKind.SONG
+            val optionKind = if (isVideo) OptionKind.VIDEO else OptionKind.AUDIO
+            val format = when (ext) {
+                "mp4" -> MediaFormat.MP4
+                "m4a" -> MediaFormat.M4A
+                "ogg", "oga" -> MediaFormat.OGG
+                else -> MediaFormat.MP3
+            }
+            val options = listOf(
+                FormatOption(
+                    id = "openverse-$i-$ext",
+                    kind = optionKind,
+                    format = format,
+                    qualityLabel = if (isVideo) "MP4 Video" else "Audio",
+                    bitrateKbps = if (!isVideo) 128 else null,
+                    resolutionHeight = if (isVideo) 360 else null,
+                    isPreviewOnly = false,
+                    url = mediaUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.${ext.ifBlank { "mp3" }}",
+                    licenseNote = "Openverse / Creative Commons audio"
+                )
+            )
+            val track = Track(
+                id = "openverse:$page:$i",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "Openverse",
+                genre = row.optString("category"),
+                durationSec = (row.optDouble("length", 0.0)).toInt(),
+                artworkUrl = "",
+                kind = kind,
+                primarySource = ProviderId.OPENVERSE,
+                sources = listOf(ProviderId.OPENVERSE),
+                sourceTrackIds = mapOf(ProviderId.OPENVERSE to row.optString("id")),
+                sourceUrl = row.optString("foreign_landing_url").takeIf { it.startsWith("http") },
+                previewUrl = mediaUrl,
+                previewType = optionKind,
+                availability = if (isVideo) DownloadAvailability.FREE_FULL_VIDEO else DownloadAvailability.FREE_FULL_AUDIO,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        val hasMore = json.optString("next").isNotBlank()
+        return bucket(status, items, hasMore)
+    }
+
+    // ---- Wikimedia Commons (free media search) ----
+
+    private suspend fun searchWikimedia(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.WIKIMEDIA)
+        val url = buildString {
+            append("https://commons.wikimedia.org/w/api.php?action=query&format=json")
+            append("&generator=search&gsrnamespace=6&gsrlimit=20")
+            append("&gsrsearch=${encodeQuery(query)}")
+            append("&prop=imageinfo&iiprop=url|extmetadata")
+        }
+        val json = fetchJson(url, 9000)
+        val pages = json.optJSONObject("query")?.optJSONObject("pages") ?: JSONObject()
+        val items = mutableListOf<Track>()
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val pageObj = pages.optJSONObject(keys.next()) ?: continue
+            val titleRaw = pageObj.optString("title")
+            val title = titleRaw.removePrefix("File:").trim().ifBlank { titleRaw }
+            val info = pageObj.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mediaUrl = info.optString("url").takeIf { it.startsWith("https://") } ?: continue
+            val ext = mediaUrl.substringAfterLast('.').lowercase().substringBefore('?')
+            val isAudio = ext in setOf("mp3", "ogg", "oga", "wav", "flac", "m4a")
+            val isVideo = ext in setOf("mp4", "webm", "ogv", "mov")
+            if (!isAudio && !isVideo) continue
+            val meta = info.optJSONObject("extmetadata")
+            val artist = meta?.optJSONObject("Artist")?.optString("value")
+                ?.replace(Regex("<[^>]*>"), "")?.trim()
+                ?.ifBlank { null } ?: "Wikimedia Commons"
+            val kind = if (isVideo) MediaKind.MUSIC_VIDEO else MediaKind.SONG
+            val optionKind = if (isVideo) OptionKind.VIDEO else OptionKind.AUDIO
+            val format = when (ext) {
+                "mp4" -> MediaFormat.MP4
+                "m4a" -> MediaFormat.M4A
+                "ogg", "oga" -> MediaFormat.OGG
+                else -> MediaFormat.MP3
+            }
+            val options = listOf(
+                FormatOption(
+                    id = "wikimedia-$title",
+                    kind = optionKind,
+                    format = format,
+                    qualityLabel = if (isVideo) "MP4 Video" else "${ext.uppercase()} Audio",
+                    bitrateKbps = if (!isVideo) 128 else null,
+                    resolutionHeight = if (isVideo) 360 else null,
+                    isPreviewOnly = false,
+                    url = mediaUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.$ext",
+                    licenseNote = "Wikimedia Commons media"
+                )
+            )
+            val track = Track(
+                id = "wikimedia:${titleRaw}",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "Wikimedia Commons",
+                genre = "",
+                durationSec = 0,
+                artworkUrl = "",
+                kind = kind,
+                primarySource = ProviderId.WIKIMEDIA,
+                sources = listOf(ProviderId.WIKIMEDIA),
+                sourceTrackIds = mapOf(ProviderId.WIKIMEDIA to titleRaw),
+                sourceUrl = "https://commons.wikimedia.org/wiki/${encodePath(titleRaw)}",
+                previewUrl = mediaUrl,
+                previewType = optionKind,
+                availability = if (isVideo) DownloadAvailability.FREE_FULL_VIDEO else DownloadAvailability.FREE_FULL_AUDIO,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        return bucket(status, items, false)
     }
 }
