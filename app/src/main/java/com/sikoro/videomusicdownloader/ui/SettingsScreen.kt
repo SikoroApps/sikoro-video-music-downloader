@@ -118,6 +118,8 @@ fun SettingsScreen(vm: MainViewModel) {
                         ProviderId.OPENVERSE -> "Creative Commons audio files. No key needed."
                         ProviderId.WIKIMEDIA -> "Wikimedia Commons audio and video files. No key needed."
                         ProviderId.MUSICBRAINZ -> "Open recording metadata only. No audio files. No key needed."
+                        ProviderId.FREE_TO_USE -> "Free royalty-free music with full MP3 files. No key needed."
+                        ProviderId.CCMIXTER -> "Creative Commons remixes and full audio files. No key needed."
                     },
                     checked = vm.settings.enabledSources[id] ?: true,
                     onCheckedChange = { vm.toggleSource(id) }

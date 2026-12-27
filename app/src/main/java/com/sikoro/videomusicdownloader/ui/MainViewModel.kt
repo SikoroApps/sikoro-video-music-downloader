@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sikoro.videomusicdownloader.SikoroApp
+import com.sikoro.videomusicdownloader.logic.DownloadSelection
 import com.sikoro.videomusicdownloader.logic.SearchEngine
 import com.sikoro.videomusicdownloader.logic.SearchQuery
 import com.sikoro.videomusicdownloader.model.AppSettings
@@ -282,10 +283,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Downloads ----
 
     fun enqueueDownload(track: Track, option: FormatOption) {
-        downloadManager.enqueue(track, option)
-        if (option.isPreviewOnly) {
-            searchMessage = "Saving the authorized 30-second preview of \"${track.title}\"."
+        val chosen = if (option.isPreviewOnly) {
+            DownloadSelection.selectFullDownloadOption(track)
+        } else option
+        if (chosen == null || chosen.isPreviewOnly) {
+            searchMessage = "No full download is available for \"${track.title}\"; only a 30-second preview exists."
+            return
         }
+        downloadManager.enqueue(track, chosen)
+        searchMessage = "Downloading the full track \"${track.title}\"."
     }
 
     fun cancelDownload(id: String) = downloadManager.cancel(id)

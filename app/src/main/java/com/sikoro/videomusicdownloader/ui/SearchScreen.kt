@@ -231,7 +231,7 @@ fun SearchScreen(vm: MainViewModel) {
 
         if (!vm.searchLoading && vm.lastQuery.isNotBlank() && shown.isNotEmpty()) {
             val extra = buildString {
-                append("${shown.size} tracks")
+                append("${shown.size} tracks · searched ${vm.sourceStatuses.size} providers")
                 if (vm.excludedCount > 0) append(" · ${vm.excludedCount} non-music filtered out")
                 if (vm.uncertainResults.isNotEmpty()) {
                     append(
@@ -284,7 +284,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 current.id == track.id || current.title == track.title && current.artist == track.artist
                             } == true,
                             onPlay = { vm.playTrack(track, shown) },
-                            onDownload = if (track.downloadOptions.isNotEmpty()) {
+                            onDownload = if (track.downloadOptions.any { !it.isPreviewOnly }) {
                                 { optionTrack = track }
                             } else null,
                             onToggleFavorite = { vm.toggleFavorite(track) },
@@ -310,7 +310,7 @@ fun SearchScreen(vm: MainViewModel) {
     }
 
     optionTrack?.let { track ->
-        val options = sortedOptions(track, vm.settings)
+        val options = sortedOptions(track, vm.settings).filter { !it.isPreviewOnly }
         AlertDialog(
             onDismissRequest = { optionTrack = null },
             title = { Text("Download \"${track.title}\"") },

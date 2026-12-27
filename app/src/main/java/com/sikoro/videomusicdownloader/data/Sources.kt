@@ -135,6 +135,8 @@ object CatalogSources {
             ProviderId.OPENVERSE -> searchOpenverse(query, page)
             ProviderId.WIKIMEDIA -> searchWikimedia(query, page)
             ProviderId.MUSICBRAINZ -> searchMusicBrainz(query, page)
+            ProviderId.FREE_TO_USE -> searchFreeToUse(query, page)
+            ProviderId.CCMIXTER -> searchCcMixter(query, page)
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -969,4 +971,150 @@ object CatalogSources {
         }
         return bucket(status, items, false)
     }
+
+    // ---- Free To Use (free royalty-free music, full MP3 downloads) ----
+
+    private suspend fun searchFreeToUse(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.FREE_TO_USE)
+        val limit = 20
+        val offset = (page - 1) * limit
+        val url = "https://api.freetouse.com/v3/music/tracks/search?query=${encodeQuery(query)}&limit=$limit&offset=$offset"
+        val json = fetchJson(url, 9000)
+        val data = json.optJSONArray("data") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until data.length()) {
+            val row = data.optJSONObject(i) ?: continue
+            val title = row.optString("title").ifBlank { "Untitled" }
+            val artistsArr = row.optJSONArray("artists")
+            val artist = buildString {
+                if (artistsArr != null) {
+                    for (a in 0 until artistsArr.length()) {
+                        val artistObj = artistsArr.optJSONArray(a)?.optJSONObject(1)
+                        val name = artistObj?.optString("name").orEmpty()
+                        if (name.isNotBlank()) {
+                            if (isNotEmpty()) append(", ")
+                            append(name)
+                        }
+                    }
+                }
+            }.ifBlank { "Free To Use Artist" }
+            val audioUrl = row.optJSONObject("files")?.optString("mp3")?.takeIf { it.startsWith("https://") }
+            val artwork = row.optJSONObject("thumbnails")?.let { t ->
+                t.optString("md").ifBlank { t.optString("lg") }.ifBlank { t.optString("sm") }
+            }?.takeIf { it.startsWith("https://") }.orEmpty()
+            val genre = row.optString("genre").ifBlank { "" }
+            val options = if (audioUrl != null) listOf(
+                FormatOption(
+                    id = "ftu-mp3-${row.optString("id")}",
+                    kind = OptionKind.AUDIO,
+                    format = MediaFormat.MP3,
+                    qualityLabel = "MP3 · 128kbps",
+                    bitrateKbps = 128,
+                    isPreviewOnly = false,
+                    url = audioUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.mp3",
+                    licenseNote = "Free To Use royalty-free full audio"
+                )
+            ) else emptyList()
+            val track = Track(
+                id = "freetouse:${row.optString("id")}",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "Free To Use",
+                genre = genre,
+                releaseDate = row.optString("release_date"),
+                durationSec = row.optDouble("duration", 0.0).toInt(),
+                artworkUrl = artwork,
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.FREE_TO_USE,
+                sources = listOf(ProviderId.FREE_TO_USE),
+                sourceTrackIds = mapOf(ProviderId.FREE_TO_USE to row.optString("id")),
+                sourceUrl = "https://freetouse.com".takeIf { true },
+                previewUrl = audioUrl,
+                previewType = if (audioUrl != null) OptionKind.AUDIO else null,
+                availability = if (audioUrl != null) DownloadAvailability.FREE_FULL_AUDIO else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        val pagination = json.optJSONObject("pagination")
+        val count = pagination?.optInt("count", 0) ?: 0
+        val hasMore = offset + data.length() < count
+        return bucket(status, items, hasMore)
+    }
+
+    // ---- ccMixter (free Creative Commons audio, full downloads) ----
+
+    private suspend fun searchCcMixter(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.CCMIXTER)
+        val limit = 15
+        val offset = (page - 1) * limit
+        val url = "https://ccmixter.org/api/query?f=json&search=${encodeQuery(query)}&limit=$limit&offset=$offset"
+        val connection = URL(url).openConnection() as HttpURLConnection
+        // fetchJson expects JSONObject; ccMixter returns JSONArray, so parse manually.
+        val body = withContext(Dispatchers.IO) {
+            connection.connectTimeout = 9000
+            connection.readTimeout = 9000
+            connection.setRequestProperty("User-Agent", USER_AGENT)
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+        val arr = JSONArray(body)
+        val items = mutableListOf<Track>()
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            val title = row.optString("upload_name").ifBlank { "Untitled" }
+            val artist = row.optString("user_real_name").ifBlank { row.optString("user_name") }.ifBlank { "ccMixter Artist" }
+            val files = row.optJSONArray("files") ?: JSONArray()
+            var audioUrl: String? = null
+            var audioExt = "mp3"
+            for (f in 0 until files.length()) {
+                val fileObj = files.optJSONObject(f) ?: continue
+                val mediaType = fileObj.optJSONObject("file_format_info")?.optString("media-type").orEmpty()
+                val name = fileObj.optString("file_name")
+                if (mediaType == "audio" && (name.endsWith(".mp3", true) || name.endsWith(".ogg", true) || name.endsWith(".flac", true))) {
+                    audioUrl = fileObj.optString("download_url").takeIf { it.startsWith("https://") }
+                    audioExt = name.substringAfterLast('.').lowercase().ifBlank { "mp3" }
+                    break
+                }
+            }
+            val options = if (audioUrl != null) listOf(
+                FormatOption(
+                    id = "ccmixter-$i",
+                    kind = OptionKind.AUDIO,
+                    format = if (audioExt == "mp3") MediaFormat.MP3 else if (audioExt == "m4a") MediaFormat.M4A else MediaFormat.OGG,
+                    qualityLabel = "${audioExt.uppercase()} Audio",
+                    bitrateKbps = 128,
+                    isPreviewOnly = false,
+                    url = audioUrl,
+                    filename = "${SearchEngine.sanitizeFilename("$artist - $title")}.$audioExt",
+                    licenseNote = row.optString("license_name").ifBlank { "Creative Commons audio from ccMixter" }
+                )
+            ) else emptyList()
+            val track = Track(
+                id = "ccmixter:${row.optLong("upload_id")}",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = "ccMixter",
+                genre = row.optJSONObject("upload_extra")?.optString("usertags").orEmpty().split(",").firstOrNull()?.trim().orEmpty(),
+                durationSec = 0,
+                artworkUrl = "",
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.CCMIXTER,
+                sources = listOf(ProviderId.CCMIXTER),
+                sourceTrackIds = mapOf(ProviderId.CCMIXTER to row.optLong("upload_id").toString()),
+                sourceUrl = row.optString("file_page_url").takeIf { it.startsWith("http") },
+                previewUrl = audioUrl,
+                previewType = if (audioUrl != null) OptionKind.AUDIO else null,
+                availability = if (audioUrl != null) DownloadAvailability.FREE_FULL_AUDIO else DownloadAvailability.METADATA_ONLY,
+                downloadOptions = options
+            )
+            items.add(finalizeClassified(track, false))
+        }
+        connection.disconnect()
+        val hasMore = arr.length() >= limit
+        return bucket(status, items, hasMore)
+    }
+
 }

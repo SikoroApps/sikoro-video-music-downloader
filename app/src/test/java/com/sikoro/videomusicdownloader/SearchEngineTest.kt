@@ -219,6 +219,50 @@ class SearchEngineTest {
     }
 
     @Test
+    fun providerOrderDedupMergesFullDownloadFromLaterProvider() {
+        val previewOption = FormatOption(
+            id = "preview",
+            kind = OptionKind.AUDIO,
+            format = MediaFormat.MP3,
+            qualityLabel = "MP3 Preview",
+            isPreviewOnly = true,
+            url = "https://example.com/preview.mp3",
+            filename = "preview.mp3",
+            licenseNote = "preview"
+        )
+        val fullOption = FormatOption(
+            id = "full",
+            kind = OptionKind.AUDIO,
+            format = MediaFormat.MP3,
+            qualityLabel = "128kbps MP3",
+            isPreviewOnly = false,
+            url = "https://example.com/full.mp3",
+            filename = "full.mp3",
+            licenseNote = "full"
+        )
+        val deezer = baseTrack(
+            id = "dz",
+            primarySource = ProviderId.DEEZER,
+            availability = DownloadAvailability.AUTHORIZED_PREVIEW,
+            options = listOf(previewOption)
+        )
+        val archive = baseTrack(
+            id = "ia",
+            primarySource = ProviderId.ARCHIVE,
+            availability = DownloadAvailability.FREE_FULL_AUDIO,
+            options = listOf(fullOption)
+        )
+        val (tracks, removed) = SearchEngine.deduplicateByProviderOrder(
+            listOf(archive, deezer),
+            listOf(ProviderId.DEEZER, ProviderId.ARCHIVE)
+        )
+        assertEquals(1, tracks.size)
+        assertEquals(ProviderId.DEEZER, tracks[0].primarySource)
+        assertTrue(tracks[0].downloadOptions.any { !it.isPreviewOnly && it.url == "https://example.com/full.mp3" })
+        assertEquals(1, removed)
+    }
+
+    @Test
     fun searchCacheExpiresEntriesAfterTtl() {
         val cache = SearchCache(ttlMillis = 1000L, maxEntries = 2)
         cache.set("a", "value-a", now = 0L)

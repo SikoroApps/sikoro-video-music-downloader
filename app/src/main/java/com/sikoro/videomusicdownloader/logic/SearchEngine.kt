@@ -80,6 +80,8 @@ object SearchEngine {
         ProviderId.OPENVERSE -> 1
         ProviderId.WIKIMEDIA -> 1
         ProviderId.MUSICBRAINZ -> 0
+        ProviderId.FREE_TO_USE -> 3
+        ProviderId.CCMIXTER -> 2
     }
 
     private fun availabilityPriority(a: DownloadAvailability): Int = when (a) {
@@ -155,25 +157,62 @@ object SearchEngine {
         return buckets.values.flatten() to duplicatesRemoved
     }
 
-    /** Keeps the first occurrence of each song, ordered by the supplied provider order. */
+    /** Keeps the first occurrence of each song, ordered by the supplied provider order.
+     *  Download options and useful metadata from later providers are merged into the
+     *  first provider's track so full downloads are not lost to deduplication. */
     fun deduplicateByProviderOrder(
         tracks: List<Track>,
         providerOrder: List<ProviderId> = ProviderId.entries.toList()
     ): Pair<List<Track>, Int> {
         val priority = providerOrder.withIndex().associate { it.value to it.index }
         val ordered = tracks.sortedBy { priority[it.primarySource] ?: Int.MAX_VALUE }
-        val seen = LinkedHashSet<String>()
-        val kept = mutableListOf<Track>()
+        val seen = LinkedHashMap<String, Track>()
         var removed = 0
-        for (track in ordered) {
-            val key = track.canonicalKey.ifEmpty { buildCanonicalKey(track) }
-            if (!seen.add(key)) {
+        for (raw in ordered) {
+            val key = raw.canonicalKey.ifEmpty { buildCanonicalKey(raw) }
+            val track = raw.copy(canonicalKey = key)
+            val existing = seen[key]
+            if (existing == null) {
+                seen[key] = track
+            } else {
+                seen[key] = mergeKeptTrack(existing, track)
                 removed += 1
-                continue
             }
-            kept.add(track.copy(canonicalKey = key))
         }
-        return kept to removed
+        return seen.values.toList() to removed
+    }
+
+    private fun mergeKeptTrack(primary: Track, extra: Track): Track {
+        val mergedOptions = mergeFormatOptions(primary.downloadOptions, extra.downloadOptions)
+        val hasFullAudio = mergedOptions.any { !it.isPreviewOnly && it.kind == OptionKind.AUDIO }
+        val hasFullVideo = mergedOptions.any { !it.isPreviewOnly && it.kind == OptionKind.VIDEO }
+        val availability = when {
+            hasFullAudio -> DownloadAvailability.FREE_FULL_AUDIO
+            hasFullVideo -> DownloadAvailability.FREE_FULL_VIDEO
+            availabilityPriority(extra.availability) > availabilityPriority(primary.availability) -> extra.availability
+            else -> primary.availability
+        }
+        return primary.copy(
+            album = if (primary.album.isBlank() || primary.album == "Single" || primary.album == "Unknown Album") {
+                extra.album.ifBlank { primary.album }
+            } else primary.album,
+            genre = primary.genre.ifBlank { extra.genre },
+            releaseDate = primary.releaseDate.ifBlank { extra.releaseDate },
+            durationSec = if (primary.durationSec > 0) primary.durationSec else extra.durationSec,
+            artworkUrl = primary.artworkUrl.ifBlank { extra.artworkUrl },
+            previewUrl = primary.previewUrl ?: extra.previewUrl,
+            previewType = if (primary.previewUrl != null) primary.previewType else extra.previewType,
+            previewDurationSec = primary.previewDurationSec ?: extra.previewDurationSec,
+            archiveIdentifier = primary.archiveIdentifier ?: extra.archiveIdentifier,
+            sourceUrl = primary.sourceUrl ?: extra.sourceUrl,
+            availability = availability,
+            sources = (primary.sources + extra.sources).distinct(),
+            sourceTrackIds = primary.sourceTrackIds + extra.sourceTrackIds,
+            featuredArtists = (primary.featuredArtists + extra.featuredArtists).distinct(),
+            downloadOptions = mergedOptions,
+            classificationReasons = (primary.classificationReasons + extra.classificationReasons).distinct(),
+            canonicalKey = primary.canonicalKey
+        )
     }
 
     fun deduplicateTracks(tracks: List<Track>, providerOrder: List<ProviderId>): Pair<List<Track>, Int> =

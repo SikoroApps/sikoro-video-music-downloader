@@ -1,7 +1,15 @@
 package com.sikoro.videomusicdownloader.data
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sikoro.videomusicdownloader.logic.DownloadQueue
 import com.sikoro.videomusicdownloader.model.DownloadItem
@@ -9,6 +17,7 @@ import com.sikoro.videomusicdownloader.model.DownloadStatus
 import com.sikoro.videomusicdownloader.model.FormatOption
 import com.sikoro.videomusicdownloader.model.OptionKind
 import com.sikoro.videomusicdownloader.model.ProviderId
+import com.sikoro.videomusicdownloader.R
 import com.sikoro.videomusicdownloader.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -324,6 +333,8 @@ class DownloadManager(private val context: Context, private val storage: Storage
             updateItem(item.id, persist = false) {
                 it.copy(bytesDownloaded = received, totalBytes = total ?: received)
             }
+            saveToPublicDownloads(item, finalFile)
+            showCompletionNotification(item.title)
             return finalFile.absolutePath
         } finally {
             connection.disconnect()
@@ -381,4 +392,55 @@ class DownloadManager(private val context: Context, private val storage: Storage
         _downloads.value.any { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
 
     fun mediaDirectory(): File = mediaDir
+
+    private fun saveToPublicDownloads(item: DownloadItem, file: File) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, item.option.filename)
+                put(MediaStore.Downloads.MIME_TYPE, mimeTypeFor(item))
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Music")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { output ->
+                file.inputStream().use { input -> input.copyTo(output) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (_: Exception) {
+            // Keep the app-private copy even if the public export fails.
+        }
+    }
+
+    private fun mimeTypeFor(item: DownloadItem): String = when (item.option.format) {
+        com.sikoro.videomusicdownloader.model.MediaFormat.MP3 -> "audio/mpeg"
+        com.sikoro.videomusicdownloader.model.MediaFormat.M4A -> "audio/mp4"
+        com.sikoro.videomusicdownloader.model.MediaFormat.MP4 -> "video/mp4"
+        com.sikoro.videomusicdownloader.model.MediaFormat.OGG -> "audio/ogg"
+    }
+
+    private fun showCompletionNotification(title: String) {
+        try {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channelId = "sikoro_download_complete"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(channelId, "Downloads", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val notification = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Download complete")
+                .setContentText(title)
+                .setAutoCancel(true)
+                .build()
+            manager.notify(title.hashCode(), notification)
+        } catch (_: SecurityException) {
+            // Notification permission may be denied; the in-app state still updates.
+        }
+    }
+
 }

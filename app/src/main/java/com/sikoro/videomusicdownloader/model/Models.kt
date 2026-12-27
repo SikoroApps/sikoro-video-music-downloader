@@ -10,7 +10,9 @@ enum class ProviderId(val label: String, val shortLabel: String) {
     ARCHIVE("Internet Archive", "Archive.org"),
     OPENVERSE("Openverse Audio", "Openverse"),
     WIKIMEDIA("Wikimedia Commons", "Wikimedia"),
-    MUSICBRAINZ("MusicBrainz", "MusicBrainz")
+    MUSICBRAINZ("MusicBrainz", "MusicBrainz"),
+    FREE_TO_USE("Free To Use", "Free To Use"),
+    CCMIXTER("ccMixter", "ccMixter")
 }
 
 enum class ClassificationStatus { CONFIRMED_MUSIC, UNCERTAIN, EXCLUDED_NON_MUSIC }
