@@ -123,6 +123,7 @@ fun SettingsScreen(vm: MainViewModel) {
                         ProviderId.AUDIOMACK -> "Full audio tracks via public Audiomack API. No key needed."
                         ProviderId.SPOTIFY -> "Metadata and 30s previews are not available without credentials; search uses Spotify public web data. No key needed. Restricted: tap download to resolve a full track elsewhere."
                         ProviderId.AMAZON_MUSIC -> "No public keyless search API (closed beta). No results can be fetched without registered credentials."
+                        ProviderId.WEB -> "Open-web discovery: searches the internet for direct audio files. No key needed."
                     },
                     checked = vm.settings.enabledSources[id] ?: true,
                     onCheckedChange = { vm.toggleSource(id) }

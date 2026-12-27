@@ -85,6 +85,7 @@ object SearchEngine {
         ProviderId.AUDIOMACK -> 3
         ProviderId.SPOTIFY -> 0
         ProviderId.AMAZON_MUSIC -> 0
+        ProviderId.WEB -> 6
     }
 
     private fun availabilityPriority(a: DownloadAvailability): Int = when (a) {

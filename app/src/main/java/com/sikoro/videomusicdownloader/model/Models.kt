@@ -15,7 +15,8 @@ enum class ProviderId(val label: String, val shortLabel: String) {
     CCMIXTER("ccMixter", "ccMixter"),
     AUDIOMACK("Audiomack", "Audiomack"),
     SPOTIFY("Spotify", "Spotify"),
-    AMAZON_MUSIC("Amazon Music", "Amazon Music")
+    AMAZON_MUSIC("Amazon Music", "Amazon Music"),
+    WEB("Open Web", "Web")
 }
 
 enum class ClassificationStatus { CONFIRMED_MUSIC, UNCERTAIN, EXCLUDED_NON_MUSIC }
@@ -152,3 +153,5 @@ data class SearchFilters(
     val duration: DurationBucket = DurationBucket.ALL,
     val searchWithin: String = ""
 )
+
+enum class SearchMode { TITLE, ARTIST, ALBUM }

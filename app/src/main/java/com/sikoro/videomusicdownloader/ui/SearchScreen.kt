@@ -48,6 +48,7 @@ import com.sikoro.videomusicdownloader.model.KindFilter
 import com.sikoro.videomusicdownloader.model.OptionKind
 import com.sikoro.videomusicdownloader.model.ProviderId
 import com.sikoro.videomusicdownloader.model.SearchFilters
+import com.sikoro.videomusicdownloader.model.SearchMode
 import com.sikoro.videomusicdownloader.model.SortKey
 import com.sikoro.videomusicdownloader.model.Track
 import kotlin.math.abs
@@ -80,18 +81,32 @@ fun SearchScreen(vm: MainViewModel) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
                     focusManager.clearFocus()
-                    vm.search(input)
+                    vm.search(input, vm.searchMode)
                 })
             )
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
                     focusManager.clearFocus()
-                    vm.search(input)
+                    vm.search(input, vm.searchMode)
                 },
                 modifier = Modifier.height(56.dp)
             ) {
                 Text("Search")
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (mode in SearchMode.entries) {
+                FilterChip(
+                    selected = vm.searchMode == mode,
+                    onClick = { vm.searchMode = mode },
+                    label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                )
             }
         }
 

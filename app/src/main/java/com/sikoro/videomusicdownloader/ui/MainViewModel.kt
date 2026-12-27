@@ -19,6 +19,7 @@ import com.sikoro.videomusicdownloader.model.Playlist
 import com.sikoro.videomusicdownloader.model.ProviderId
 import com.sikoro.videomusicdownloader.model.ProviderStatus
 import com.sikoro.videomusicdownloader.model.SearchFilters
+import com.sikoro.videomusicdownloader.model.SearchMode
 import com.sikoro.videomusicdownloader.model.SearchResponse
 import com.sikoro.videomusicdownloader.model.SortKey
 import com.sikoro.videomusicdownloader.model.Track
@@ -46,6 +47,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var recentSearches by mutableStateOf(storage.loadRecentSearches())
 
     var searchQuery by mutableStateOf("")
+    var searchMode by mutableStateOf(SearchMode.TITLE)
     var results by mutableStateOf<List<Track>>(emptyList())
     var uncertainResults by mutableStateOf<List<Track>>(emptyList())
     var excludedCount by mutableStateOf(0)
@@ -111,9 +113,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Search ----
 
     private fun enabledSources(): List<ProviderId> =
-        ProviderId.entries.filter { settings.enabledSources[it] == true }
+        ProviderId.entries.filter { settings.enabledSources[it] != false }
 
-    fun search(rawQuery: String) {
+    fun search(rawQuery: String, mode: SearchMode = searchMode) {
+        searchMode = mode
         val clean = SearchQuery.clean(rawQuery)
         if (clean.isEmpty()) {
             searchMessage = "Type an artist, song, album, or group to search."

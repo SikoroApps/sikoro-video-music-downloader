@@ -140,6 +140,7 @@ object CatalogSources {
             ProviderId.FREE_TO_USE -> searchFreeToUse(query, page)
             ProviderId.CCMIXTER -> searchCcMixter(query, page)
             ProviderId.AUDIOMACK -> searchAudiomack(query, page)
+            ProviderId.WEB -> searchWeb(query, page)
             ProviderId.SPOTIFY -> searchSpotify(query, page)
             ProviderId.AMAZON_MUSIC -> searchAmazonMusic(query, page)
         }
@@ -956,6 +957,126 @@ object CatalogSources {
             JSONObject(text)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private suspend fun searchWeb(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.WEB)
+        val items = mutableListOf<Track>()
+        val seenMedia = mutableSetOf<String>()
+        val pageUrls = mutableListOf<String>()
+
+        val searches = listOf(
+            "$query mp3 download full track",
+            "$query site:archive.org",
+            "$query site:jamendo.com",
+            "$query site:freemusicarchive.org",
+            "$query site:ccmixter.org"
+        )
+        for (q in searches) {
+            pageUrls += bingResultUrls(q).take(6)
+        }
+        pageUrls += bingResultUrls(query).take(6)
+
+        for (pageUrl in pageUrls.distinct().take(20)) {
+            val html = fetchTextOrNull(pageUrl, 8000) ?: continue
+            val mediaUrls = Regex("""https?://[^"'<>\s]+\.(?:mp3|m4a|ogg|opus|wav|flac)(?:\?[^"'<>\s]*)?""", RegexOption.IGNORE_CASE)
+                .findAll(html).map { it.value }.distinct().toList()
+            for (media in mediaUrls.take(4)) {
+                if (!seenMedia.add(media)) continue
+                if (!headIsAudio(media, 8000)) continue
+                val host = try { java.net.URL(media).host } catch (_: Exception) { "web" }
+                val track = Track(
+                    id = "web:${media.hashCode()}",
+                    title = query,
+                    artist = "Web result",
+                    album = host,
+                    durationSec = 0,
+                    artworkUrl = "",
+                    kind = MediaKind.SONG,
+                    primarySource = ProviderId.WEB,
+                    sources = listOf(ProviderId.WEB),
+                    sourceTrackIds = mapOf(ProviderId.WEB to media),
+                    sourceUrl = media,
+                    previewUrl = media,
+                    previewType = OptionKind.AUDIO,
+                    availability = DownloadAvailability.FREE_FULL_AUDIO,
+                    downloadOptions = listOf(
+                        FormatOption(
+                            id = "web-audio-${media.hashCode()}",
+                            kind = OptionKind.AUDIO,
+                            format = MediaFormat.MP3,
+                            qualityLabel = "Web · full audio",
+                            isPreviewOnly = false,
+                            url = media,
+                            filename = "${SearchEngine.sanitizeFilename(query)}.mp3",
+                            licenseNote = "Found on the open web: $host"
+                        )
+                    )
+                )
+                items.add(finalizeClassified(track, false))
+                if (items.size >= 12) break
+            }
+            if (items.size >= 12) break
+        }
+
+        return bucket(status, items, false)
+    }
+
+    private suspend fun bingResultUrls(query: String): List<String> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<String>()
+        try {
+            val url = "https://www.bing.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            val b64Regex = Regex("""u=a1([A-Za-z0-9_-]+)""")
+            for (m in b64Regex.findAll(html)) {
+                val encoded = m.groupValues[1]
+                try {
+                    val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+                    val decoded = String(android.util.Base64.decode(padded, android.util.Base64.URL_SAFE), Charsets.UTF_8)
+                    if (decoded.startsWith("http")) result += decoded
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        result.distinct()
+    }
+
+    private suspend fun fetchTextOrNull(url: String, timeoutMs: Int): String? = withContext(Dispatchers.IO) {
+        try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            if (conn.responseCode !in 200..299) { conn.disconnect(); return@withContext null }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            text
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun headIsAudio(url: String, timeoutMs: Int): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.requestMethod = "HEAD"
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            val code = conn.responseCode
+            val type = conn.contentType.orEmpty()
+            val len = conn.contentLengthLong
+            conn.disconnect()
+            code in 200..299 && (type.startsWith("audio/") || type.contains("octet-stream")) && len > 200_000
+        } catch (_: Exception) {
+            false
         }
     }
 

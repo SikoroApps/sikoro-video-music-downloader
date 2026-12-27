@@ -163,8 +163,11 @@ fun TrackRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val sourceLabel = if (track.primarySource == com.sikoro.videomusicdownloader.model.ProviderId.WEB) {
+                    try { java.net.URL(track.sourceUrl ?: "").host ?: "Web" } catch (_: Exception) { "Web" }
+                } else track.primarySource.shortLabel
                 Text(
-                    text = " · ${track.primarySource.shortLabel} · ${availabilityLabel(track.availability)}",
+                    text = " · $sourceLabel · ${availabilityLabel(track.availability)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
