@@ -96,13 +96,13 @@ private fun SikoroRoot(vm: MainViewModel) {
                         selected = tab == "home",
                         onClick = { tab = "home" },
                         icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
-                        label = { Text("Home") }
+                        label = { Text("Home", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
                     )
                     NavigationBarItem(
                         selected = tab == "search",
                         onClick = { tab = "search" },
                         icon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
-                        label = { Text("Search") }
+                        label = { Text("Search", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
                     )
                     NavigationBarItem(
                         selected = tab == "downloads",
@@ -118,19 +118,19 @@ private fun SikoroRoot(vm: MainViewModel) {
                                 Icon(AppIcons.Download, contentDescription = "Downloads")
                             }
                         },
-                        label = { Text("Downloads") }
+                        label = { Text("Downloads", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
                     )
                     NavigationBarItem(
                         selected = tab == "library",
                         onClick = { tab = "library" },
                         icon = { Icon(Icons.Filled.Favorite, contentDescription = "Library") },
-                        label = { Text("Library") }
+                        label = { Text("Library", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
                     )
                     NavigationBarItem(
                         selected = tab == "settings",
                         onClick = { tab = "settings" },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings") }
+                        label = { Text("Settings", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
                     )
                 }
             }

@@ -22,6 +22,7 @@ import com.sikoro.videomusicdownloader.model.SearchFilters
 import com.sikoro.videomusicdownloader.model.SearchResponse
 import com.sikoro.videomusicdownloader.model.SortKey
 import com.sikoro.videomusicdownloader.model.Track
+import com.sikoro.videomusicdownloader.data.CatalogSources
 import com.sikoro.videomusicdownloader.playback.PlaybackController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -282,16 +283,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Downloads ----
 
-    fun enqueueDownload(track: Track, option: FormatOption) {
-        val chosen = if (option.isPreviewOnly) {
-            DownloadSelection.selectFullDownloadOption(track)
-        } else option
-        if (chosen == null || chosen.isPreviewOnly) {
-            searchMessage = "No full download is available for \"${track.title}\"; only a 30-second preview exists."
-            return
+    fun enqueueDownload(track: Track, option: FormatOption? = null) {
+        viewModelScope.launch {
+            val chosen = when {
+                option != null && !option.isPreviewOnly -> option
+                else -> DownloadSelection.selectFullDownloadOption(track)
+                    ?: CatalogSources.resolveFullDownloadOption(track)
+            }
+            if (chosen == null || chosen.isPreviewOnly) {
+                searchMessage = "No full download is available for \"${track.title}\"; only a 30-second preview exists."
+                return@launch
+            }
+            downloadManager.enqueue(track, chosen)
+            searchMessage = "Downloading the full track \"${track.title}\"."
         }
-        downloadManager.enqueue(track, chosen)
-        searchMessage = "Downloading the full track \"${track.title}\"."
     }
 
     fun cancelDownload(id: String) = downloadManager.cancel(id)

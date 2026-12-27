@@ -2,6 +2,8 @@ package com.sikoro.videomusicdownloader.data
 
 import com.sikoro.videomusicdownloader.logic.ClassifiableItem
 import com.sikoro.videomusicdownloader.logic.MusicFilter
+import com.sikoro.videomusicdownloader.logic.DownloadResolver
+import com.sikoro.videomusicdownloader.logic.DownloadSelection
 import com.sikoro.videomusicdownloader.logic.SearchEngine
 import com.sikoro.videomusicdownloader.logic.UrlEncoding
 import com.sikoro.videomusicdownloader.logic.SearchQuery
@@ -671,6 +673,146 @@ object CatalogSources {
         row?.optString("previewUrl")?.takeIf { it.startsWith("https://") }
     } catch (_: Exception) {
         null
+    }
+
+    // ---- HTTP helpers ----
+
+    private suspend fun fetchJsonPost(url: String, body: JSONObject, timeoutMs: Int = 9000): JSONObject = withContext(Dispatchers.IO) {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("User-Agent", USER_AGENT)
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("Accept", "application/json")
+        try {
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            if (code == 429 || code == 503) {
+                throw SourceHttpException("Provider rate limited ($code)", code)
+            }
+            if (code !in 200..299) {
+                throw SourceHttpException("HTTP $code", code)
+            }
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(text)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    // ---- Download-time full track resolution ----
+
+    suspend fun resolveFullDownloadOption(track: Track): FormatOption? {
+        DownloadSelection.selectFullDownloadOption(track)?.let { return it }
+        val cleanedTitle = DownloadResolver.cleanTitle(track.title)
+        val query = "$cleanedTitle ${track.artist}".trim()
+
+        for (provider in DownloadResolver.FULL_FILE_PROVIDERS) {
+            if (provider == ProviderId.YTMUSIC || provider == ProviderId.YTVIDEO) continue
+            val result = try {
+                search(provider, query, 1)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val option = DownloadResolver.resolveFromCandidates(track, result.tracks)
+            if (option != null) return option
+        }
+
+        // YouTube fallback through a working universal downloader.
+        return resolveYouTubeFullDownload(track, query)
+    }
+
+    private suspend fun resolveYouTubeFullDownload(track: Track, query: String): FormatOption? {
+        return try {
+            val innerTubeUrl = "https://music.youtube.com/youtubei/v1/search?key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
+            val body = JSONObject()
+            body.put("context", JSONObject().put("client", JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20240101.01.00")
+                .put("hl", "en")
+                .put("gl", "US")))
+            body.put("query", query)
+            val json = fetchJsonPost(innerTubeUrl, body, 10000)
+            val candidates = mutableListOf<Pair<String, String>>()
+            fun walk(node: Any?) {
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has("musicResponsiveListItemRenderer")) {
+                            val r = node.getJSONObject("musicResponsiveListItemRenderer")
+                            val vid = when {
+                                r.has("playlistItemData") -> r.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                                r.has("navigationEndpoint") -> r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty()
+                                else -> ""
+                            }
+                            if (vid.isNotBlank()) {
+                                val title = buildString {
+                                    val cols = r.optJSONArray("flexColumns")
+                                    if (cols != null && cols.length() > 0) {
+                                        val runs = cols.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
+                                        if (runs != null) for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                                    }
+                                }
+                                candidates.add(vid to title)
+                            }
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) walk(node.opt(keys.next()))
+                    }
+                    is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+                }
+            }
+            walk(json)
+
+            val unique = candidates.distinctBy { it.first }
+            val best = unique
+                .map { (vid, title) ->
+                    val candidateTrack = Track(
+                        id = "yt:$vid",
+                        title = title.ifBlank { track.title },
+                        artist = track.artist,
+                        primarySource = ProviderId.YTMUSIC,
+                        kind = track.kind
+                    )
+                    vid to DownloadResolver.matchScore(track, candidateTrack)
+                }
+                .filter { it.second >= 40 }
+                .maxByOrNull { it.second }
+                ?.first
+                ?: return null
+
+            val extractUrl = "https://crrvvh33-hteeg.hf.space/ffx/" + java.net.URLEncoder.encode("https://www.youtube.com/watch?v=$best", "UTF-8").replace("+", "%20")
+            val extracted = fetchJson(extractUrl, 15000)
+            val links = extracted.optJSONArray("links")
+            var audioUrl: String? = null
+            var videoUrl: String? = null
+            if (links != null) {
+                for (i in 0 until links.length()) {
+                    val link = links.optJSONObject(i) ?: continue
+                    when (link.optString("kind")) {
+                        "audio" -> if (audioUrl == null) audioUrl = link.optString("url")
+                        "video_no_watermark" -> if (videoUrl == null) videoUrl = link.optString("url")
+                    }
+                }
+            }
+            val chosenUrl = if (track.kind == MediaKind.MUSIC_VIDEO) (videoUrl ?: audioUrl) else (audioUrl ?: videoUrl)
+            if (chosenUrl.isNullOrBlank()) return null
+            FormatOption(
+                id = "yt-resolved-$best",
+                kind = if (track.kind == MediaKind.MUSIC_VIDEO) OptionKind.VIDEO else OptionKind.AUDIO,
+                format = if (track.kind == MediaKind.MUSIC_VIDEO) MediaFormat.MP4 else MediaFormat.MP3,
+                qualityLabel = if (track.kind == MediaKind.MUSIC_VIDEO) "MP4 Video" else "MP3 · 128kbps",
+                bitrateKbps = if (track.kind == MediaKind.MUSIC_VIDEO) null else 128,
+                resolutionHeight = if (track.kind == MediaKind.MUSIC_VIDEO) 360 else null,
+                isPreviewOnly = false,
+                url = chosenUrl,
+                filename = "${SearchEngine.sanitizeFilename("${track.artist} - ${track.title}")}.${if (track.kind == MediaKind.MUSIC_VIDEO) "mp4" else "mp3"}",
+                licenseNote = "Full file resolved from YouTube"
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ---- Audius (free streaming catalogue) ----

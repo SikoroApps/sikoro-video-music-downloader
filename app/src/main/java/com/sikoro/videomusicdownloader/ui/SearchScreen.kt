@@ -284,9 +284,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 current.id == track.id || current.title == track.title && current.artist == track.artist
                             } == true,
                             onPlay = { vm.playTrack(track, shown) },
-                            onDownload = if (track.downloadOptions.any { !it.isPreviewOnly }) {
-                                { optionTrack = track }
-                            } else null,
+                            onDownload = { optionTrack = track },
                             onToggleFavorite = { vm.toggleFavorite(track) },
                             onAddToPlaylist = { playlistTrack = track }
                         )
@@ -322,30 +320,48 @@ fun SearchScreen(vm: MainViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    for (option in options) {
-                        val recommended = option == options.firstOrNull()
-                        OutlinedButton(
+                    if (options.isEmpty()) {
+                        Text(
+                            text = "No full file was found in search results. Try to resolve one now from full-file providers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
                             onClick = {
-                                vm.enqueueDownload(track, option)
+                                vm.enqueueDownload(track, null)
                                 optionTrack = null
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = option.qualityLabel + if (recommended) "  (Recommended)" else "",
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = option.licenseNote,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Text("Find full track")
+                        }
+                    } else {
+                        for (option in options) {
+                            val recommended = option == options.firstOrNull()
+                            OutlinedButton(
+                                onClick = {
+                                    vm.enqueueDownload(track, option)
+                                    optionTrack = null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = option.qualityLabel + if (recommended) "  (Recommended)" else "",
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = option.licenseNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
