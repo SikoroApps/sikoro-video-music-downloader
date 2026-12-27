@@ -7,8 +7,10 @@ import com.sikoro.videomusicdownloader.model.OptionKind
 import com.sikoro.videomusicdownloader.model.ProviderId
 import com.sikoro.videomusicdownloader.model.Track
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadResolverTest {
@@ -89,5 +91,52 @@ class DownloadResolverTest {
             downloadOptions = listOf(fullOption("https://example.com/other.mp3"))
         )
         assertNull(DownloadResolver.resolveFromCandidates(original, listOf(candidate)))
+    }
+
+    @Test
+    fun normalizeNumberWordsMatchesDigitsAndWords() {
+        assertEquals("jackpot 15000", DownloadResolver.normalizeNumberWords("Jackpot 15,000"))
+        assertEquals("jackpot 15000", DownloadResolver.normalizeNumberWords("Jackpot Fifteen Thousand"))
+        assertEquals("1", DownloadResolver.normalizeNumberWords("One"))
+    }
+
+    @Test
+    fun digitAndWordTitlesMatch() {
+        val original = Track(
+            id = "dz-2",
+            title = "Jackpot 15,000",
+            artist = "Jerry Mhlanganyelwa",
+            primarySource = ProviderId.DEEZER
+        )
+        val candidate = Track(
+            id = "yt-2",
+            title = "Jack Pot Fifteen Thousand",
+            artist = "Jerry Mhlanga",
+            primarySource = ProviderId.YTMUSIC,
+            downloadOptions = listOf(fullOption("https://example.com/full.mp3"))
+        )
+        assertTrue(DownloadResolver.matchScore(original, candidate) >= 45)
+        assertNotNull(DownloadResolver.resolveFromCandidates(original, listOf(candidate)))
+    }
+
+    @Test
+    fun durationSanityRejectsShortClip() {
+        assertFalse(DownloadResolver.isDurationCompatible(141, 30))
+        assertTrue(DownloadResolver.isDurationCompatible(141, 138))
+        assertTrue(DownloadResolver.isDurationCompatible(0, 30))
+    }
+
+    @Test
+    fun queryFormsIncludeCleanedAndTitleOnly() {
+        val original = Track(
+            id = "dz-3",
+            title = "Jackpot 15,000",
+            artist = "Jerry Mhlanganyelwa",
+            primarySource = ProviderId.DEEZER,
+            durationSec = 141
+        )
+        val forms = DownloadResolver.queryForms(original)
+        assertTrue(forms.contains("Jackpot 15,000"))
+        assertTrue(forms.any { it.contains("Jerry Mhlanganyelwa") })
     }
 }

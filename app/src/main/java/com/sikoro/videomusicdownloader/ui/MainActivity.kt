@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sikoro.videomusicdownloader.model.DownloadStatus
@@ -96,13 +97,13 @@ private fun SikoroRoot(vm: MainViewModel) {
                         selected = tab == "home",
                         onClick = { tab = "home" },
                         icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
-                        label = { Text("Home", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("Home", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
                     )
                     NavigationBarItem(
                         selected = tab == "search",
                         onClick = { tab = "search" },
                         icon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
-                        label = { Text("Search", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("Search", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
                     )
                     NavigationBarItem(
                         selected = tab == "downloads",
@@ -118,19 +119,19 @@ private fun SikoroRoot(vm: MainViewModel) {
                                 Icon(AppIcons.Download, contentDescription = "Downloads")
                             }
                         },
-                        label = { Text("Downloads", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("Downloads", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
                     )
                     NavigationBarItem(
                         selected = tab == "library",
                         onClick = { tab = "library" },
                         icon = { Icon(Icons.Filled.Favorite, contentDescription = "Library") },
-                        label = { Text("Library", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("Library", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
                     )
                     NavigationBarItem(
                         selected = tab == "settings",
                         onClick = { tab = "settings" },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("Settings", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
                     )
                 }
             }

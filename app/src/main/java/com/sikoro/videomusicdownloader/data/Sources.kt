@@ -704,115 +704,196 @@ object CatalogSources {
 
     // ---- Download-time full track resolution ----
 
+    @Volatile
+    var lastResolutionError: String? = null
+
     suspend fun resolveFullDownloadOption(track: Track): FormatOption? {
-        DownloadSelection.selectFullDownloadOption(track)?.let { return it }
-        val cleanedTitle = DownloadResolver.cleanTitle(track.title)
-        val query = "$cleanedTitle ${track.artist}".trim()
-
-        for (provider in DownloadResolver.FULL_FILE_PROVIDERS) {
-            if (provider == ProviderId.YTMUSIC || provider == ProviderId.YTVIDEO) continue
-            val result = try {
-                search(provider, query, 1)
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            val option = DownloadResolver.resolveFromCandidates(track, result.tracks)
-            if (option != null) return option
-        }
-
-        // YouTube fallback through a working universal downloader.
-        return resolveYouTubeFullDownload(track, query)
+        val (option, error) = resolveFullDownloadOptionWithReason(track)
+        lastResolutionError = error
+        return option
     }
 
-    private suspend fun resolveYouTubeFullDownload(track: Track, query: String): FormatOption? {
-        return try {
-            val innerTubeUrl = "https://music.youtube.com/youtubei/v1/search?key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
-            val body = JSONObject()
-            body.put("context", JSONObject().put("client", JSONObject()
-                .put("clientName", "WEB_REMIX")
-                .put("clientVersion", "1.20240101.01.00")
-                .put("hl", "en")
-                .put("gl", "US")))
-            body.put("query", query)
-            val json = fetchJsonPost(innerTubeUrl, body, 10000)
-            val candidates = mutableListOf<Pair<String, String>>()
-            fun walk(node: Any?) {
-                when (node) {
-                    is JSONObject -> {
-                        if (node.has("musicResponsiveListItemRenderer")) {
-                            val r = node.getJSONObject("musicResponsiveListItemRenderer")
-                            val vid = when {
-                                r.has("playlistItemData") -> r.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
-                                r.has("navigationEndpoint") -> r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty()
-                                else -> ""
-                            }
-                            if (vid.isNotBlank()) {
-                                val title = buildString {
-                                    val cols = r.optJSONArray("flexColumns")
-                                    if (cols != null && cols.length() > 0) {
-                                        val runs = cols.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
-                                        if (runs != null) for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty())
-                                    }
-                                }
-                                candidates.add(vid to title)
-                            }
-                        }
-                        val keys = node.keys()
-                        while (keys.hasNext()) walk(node.opt(keys.next()))
-                    }
-                    is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
-                }
-            }
-            walk(json)
+    suspend fun resolveFullDownloadOptionWithReason(track: Track): Pair<FormatOption?, String?> {
+        DownloadSelection.selectFullDownloadOption(track)?.let { return it to null }
 
-            val unique = candidates.distinctBy { it.first }
-            val best = unique
-                .map { (vid, title) ->
-                    val candidateTrack = Track(
-                        id = "yt:$vid",
-                        title = title.ifBlank { track.title },
-                        artist = track.artist,
-                        primarySource = ProviderId.YTMUSIC,
-                        kind = track.kind
-                    )
-                    vid to DownloadResolver.matchScore(track, candidateTrack)
-                }
-                .filter { it.second >= 40 }
-                .maxByOrNull { it.second }
-                ?.first
-                ?: return null
+        val queries = DownloadResolver.queryForms(track)
+        val errors = mutableListOf<String>()
 
-            val extractUrl = "https://crrvvh33-hteeg.hf.space/ffx/" + java.net.URLEncoder.encode("https://www.youtube.com/watch?v=$best", "UTF-8").replace("+", "%20")
-            val extracted = fetchJson(extractUrl, 15000)
-            val links = extracted.optJSONArray("links")
-            var audioUrl: String? = null
-            var videoUrl: String? = null
-            if (links != null) {
-                for (i in 0 until links.length()) {
-                    val link = links.optJSONObject(i) ?: continue
-                    when (link.optString("kind")) {
-                        "audio" -> if (audioUrl == null) audioUrl = link.optString("url")
-                        "video_no_watermark" -> if (videoUrl == null) videoUrl = link.optString("url")
-                    }
-                }
+        // Try normal full-file providers first.
+        for (query in queries) {
+            for (provider in DownloadResolver.FULL_FILE_PROVIDERS) {
+                if (provider == ProviderId.YTMUSIC || provider == ProviderId.YTVIDEO) continue
+                val result = try {
+                    search(provider, query, 1)
+                } catch (e: Exception) {
+                    errors += "${provider.shortLabel}: ${e.message ?: "unreachable"}"
+                    null
+                } ?: continue
+                val option = DownloadResolver.resolveFromCandidates(track, result.tracks)
+                if (option != null) return option to null
             }
-            val chosenUrl = if (track.kind == MediaKind.MUSIC_VIDEO) (videoUrl ?: audioUrl) else (audioUrl ?: videoUrl)
-            if (chosenUrl.isNullOrBlank()) return null
-            FormatOption(
-                id = "yt-resolved-$best",
-                kind = if (track.kind == MediaKind.MUSIC_VIDEO) OptionKind.VIDEO else OptionKind.AUDIO,
-                format = if (track.kind == MediaKind.MUSIC_VIDEO) MediaFormat.MP4 else MediaFormat.MP3,
-                qualityLabel = if (track.kind == MediaKind.MUSIC_VIDEO) "MP4 Video" else "MP3 · 128kbps",
-                bitrateKbps = if (track.kind == MediaKind.MUSIC_VIDEO) null else 128,
-                resolutionHeight = if (track.kind == MediaKind.MUSIC_VIDEO) 360 else null,
-                isPreviewOnly = false,
-                url = chosenUrl,
-                filename = "${SearchEngine.sanitizeFilename("${track.artist} - ${track.title}")}.${if (track.kind == MediaKind.MUSIC_VIDEO) "mp4" else "mp3"}",
-                licenseNote = "Full file resolved from YouTube"
-            )
-        } catch (_: Exception) {
-            null
         }
+
+        // YouTube fallback.
+        val (ytOption, ytError) = resolveYouTubeFullDownload(track, queries)
+        if (ytOption != null) return ytOption to null
+        if (ytError != null) errors += ytError
+        if (errors.isEmpty()) errors += "No matching full track found."
+        return null to errors.lastOrNull()
+    }
+
+    private suspend fun resolveYouTubeFullDownload(track: Track, queries: List<String>): Pair<FormatOption?, String?> {
+        var lastError: String? = null
+        for (query in queries) {
+            try {
+                val innerTubeUrl = "https://music.youtube.com/youtubei/v1/search?key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
+                val body = JSONObject()
+                val client = JSONObject()
+                client.put("clientName", "WEB_REMIX")
+                client.put("clientVersion", "1.20240101.01.00")
+                client.put("hl", "en")
+                client.put("gl", "US")
+                val context = JSONObject()
+                context.put("client", client)
+                body.put("context", context)
+                body.put("query", query)
+
+                val json = fetchJsonPost(innerTubeUrl, body, 10000)
+                val candidates = mutableListOf<Triple<String, String, Int?>>() // id, title, duration
+                fun walk(node: Any?) {
+                    when (node) {
+                        is JSONObject -> {
+                            if (node.has("musicResponsiveListItemRenderer")) {
+                                val r = node.getJSONObject("musicResponsiveListItemRenderer")
+                                val vid = when {
+                                    r.has("playlistItemData") -> r.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                                    r.has("navigationEndpoint") -> r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty()
+                                    else -> ""
+                                }
+                                if (vid.isNotBlank()) {
+                                    val title = buildString {
+                                        val cols = r.optJSONArray("flexColumns")
+                                        if (cols != null && cols.length() > 0) {
+                                            val runs = cols.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
+                                            if (runs != null) for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                                        }
+                                    }
+                                    candidates.add(Triple(vid, title, null))
+                                }
+                            }
+                            val keys = node.keys()
+                            while (keys.hasNext()) walk(node.opt(keys.next()))
+                        }
+                        is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+                    }
+                }
+                walk(json)
+
+                // Backup search: Invidious instance that returns durations.
+                val backupCandidates = searchYouTubeBackup(query)
+                candidates.addAll(backupCandidates)
+
+                val unique = candidates.distinctBy { it.first }
+                val best = unique
+                    .map { (vid, title, duration) ->
+                        val candidateTrack = Track(
+                            id = "yt:$vid",
+                            title = title.ifBlank { track.title },
+                            artist = track.artist,
+                            primarySource = ProviderId.YTMUSIC,
+                            kind = track.kind,
+                            durationSec = duration ?: 0
+                        )
+                        val score = DownloadResolver.matchScore(track, candidateTrack)
+                        val durationOk = DownloadResolver.isDurationCompatible(track.durationSec, duration ?: 0)
+                        vid to (score to durationOk)
+                    }
+                    .filter { it.second.second }
+                    .maxByOrNull { it.second.first }
+                    ?.first
+
+                if (best == null) {
+                    lastError = "YouTube lookup found no matching video."
+                    continue
+                }
+
+                // Duration sanity check for known track lengths.
+                val candidateDuration = unique.firstOrNull { it.first == best }?.third ?: 0
+                if (track.durationSec > 60 && candidateDuration in 1..59) {
+                    lastError = "YouTube result was only a short clip."
+                    continue
+                }
+                if (track.durationSec > 0 && candidateDuration > 0 &&
+                    kotlin.math.abs(track.durationSec - candidateDuration) > 20
+                ) {
+                    lastError = "YouTube result length did not match (${candidateDuration}s vs ${track.durationSec}s)."
+                    continue
+                }
+
+                val extractUrl = "https://crrvvh33-hteeg.hf.space/ffx/" + java.net.URLEncoder.encode("https://www.youtube.com/watch?v=$best", "UTF-8").replace("+", "%20")
+                val extracted = fetchJson(extractUrl, 15000)
+                val links = extracted.optJSONArray("links")
+                var audioUrl: String? = null
+                var videoUrl: String? = null
+                if (links != null) {
+                    for (i in 0 until links.length()) {
+                        val link = links.optJSONObject(i) ?: continue
+                        when (link.optString("kind")) {
+                            "audio" -> if (audioUrl == null) audioUrl = link.optString("url")
+                            "video_no_watermark" -> if (videoUrl == null) videoUrl = link.optString("url")
+                        }
+                    }
+                }
+                val chosenUrl = if (track.kind == MediaKind.MUSIC_VIDEO) (videoUrl ?: audioUrl) else (audioUrl ?: videoUrl)
+                if (chosenUrl.isNullOrBlank()) {
+                    lastError = "YouTube extractor returned no media link."
+                    continue
+                }
+                val option = FormatOption(
+                    id = "yt-resolved-$best",
+                    kind = if (track.kind == MediaKind.MUSIC_VIDEO) OptionKind.VIDEO else OptionKind.AUDIO,
+                    format = if (track.kind == MediaKind.MUSIC_VIDEO) MediaFormat.MP4 else MediaFormat.MP3,
+                    qualityLabel = if (track.kind == MediaKind.MUSIC_VIDEO) "MP4 Video" else "MP3 · 128kbps",
+                    bitrateKbps = if (track.kind == MediaKind.MUSIC_VIDEO) null else 128,
+                    resolutionHeight = if (track.kind == MediaKind.MUSIC_VIDEO) 360 else null,
+                    isPreviewOnly = false,
+                    url = chosenUrl,
+                    filename = "${SearchEngine.sanitizeFilename("${track.artist} - ${track.title}")}.${if (track.kind == MediaKind.MUSIC_VIDEO) "mp4" else "mp3"}",
+                    licenseNote = "Full file resolved from YouTube"
+                )
+                return option to null
+            } catch (e: Exception) {
+                lastError = "YouTube lookup failed: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        return null to (lastError ?: "YouTube lookup failed.")
+    }
+
+    private suspend fun searchYouTubeBackup(query: String): List<Triple<String, String, Int?>> {
+        val instances = listOf(
+            "https://invidious.tiekoetter.com",
+            "https://inv.nadeko.net",
+            "https://yt.chocolatemoo53.com"
+        )
+        for (base in instances) {
+            try {
+                val url = "$base/api/v1/search?q=${encodeQuery(query)}&type=video"
+                val json = fetchJson(url, 8000)
+                if (json is org.json.JSONArray) {
+                    val result = mutableListOf<Triple<String, String, Int?>>()
+                    for (i in 0 until json.length()) {
+                        val row = json.optJSONObject(i) ?: continue
+                        val vid = row.optString("videoId")
+                        if (vid.isBlank()) continue
+                        result.add(Triple(vid, row.optString("title"), row.optInt("lengthSeconds", 0).takeIf { it > 0 }))
+                    }
+                    if (result.isNotEmpty()) return result
+                }
+            } catch (_: Exception) {
+                // Try the next instance.
+            }
+        }
+        return emptyList()
     }
 
     // ---- Audius (free streaming catalogue) ----

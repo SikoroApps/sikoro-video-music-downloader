@@ -285,13 +285,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enqueueDownload(track: Track, option: FormatOption? = null) {
         viewModelScope.launch {
+            val hasFullOption = option != null && !option.isPreviewOnly
+            if (!hasFullOption && DownloadSelection.selectFullDownloadOption(track) == null) {
+                searchMessage = "Finding full song..."
+            }
             val chosen = when {
-                option != null && !option.isPreviewOnly -> option
+                hasFullOption -> option
                 else -> DownloadSelection.selectFullDownloadOption(track)
                     ?: CatalogSources.resolveFullDownloadOption(track)
             }
             if (chosen == null || chosen.isPreviewOnly) {
-                searchMessage = "No full download is available for \"${track.title}\"; only a 30-second preview exists."
+                searchMessage = CatalogSources.lastResolutionError
+                    ?: "No full download is available for \"${track.title}\"; only a 30-second preview exists."
                 return@launch
             }
             downloadManager.enqueue(track, chosen)

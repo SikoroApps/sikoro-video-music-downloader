@@ -55,7 +55,6 @@ import kotlin.math.abs
 @Composable
 fun SearchScreen(vm: MainViewModel) {
     var input by remember { mutableStateOf(vm.searchQuery) }
-    var optionTrack by remember { mutableStateOf<Track?>(null) }
     var playlistTrack by remember { mutableStateOf<Track?>(null) }
     val focusManager = LocalFocusManager.current
 
@@ -284,7 +283,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 current.id == track.id || current.title == track.title && current.artist == track.artist
                             } == true,
                             onPlay = { vm.playTrack(track, shown) },
-                            onDownload = { optionTrack = track },
+                            onDownload = { vm.enqueueDownload(track) },
                             onToggleFavorite = { vm.toggleFavorite(track) },
                             onAddToPlaylist = { playlistTrack = track }
                         )
@@ -305,72 +304,6 @@ fun SearchScreen(vm: MainViewModel) {
                 }
             }
         }
-    }
-
-    optionTrack?.let { track ->
-        val options = sortedOptions(track, vm.settings).filter { !it.isPreviewOnly }
-        AlertDialog(
-            onDismissRequest = { optionTrack = null },
-            title = { Text("Download \"${track.title}\"") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        text = "Pick a file. Preview files are 30-second authorized clips. Full files are public archive recordings.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (options.isEmpty()) {
-                        Text(
-                            text = "No full file was found in search results. Try to resolve one now from full-file providers.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                vm.enqueueDownload(track, null)
-                                optionTrack = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Find full track")
-                        }
-                    } else {
-                        for (option in options) {
-                            val recommended = option == options.firstOrNull()
-                            OutlinedButton(
-                                onClick = {
-                                    vm.enqueueDownload(track, option)
-                                    optionTrack = null
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                            ) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = option.qualityLabel + if (recommended) "  (Recommended)" else "",
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    Text(
-                                        text = option.licenseNote,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { optionTrack = null }) { Text("Close") }
-            }
-        )
     }
 
     playlistTrack?.let { track ->
