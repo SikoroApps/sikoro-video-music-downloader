@@ -202,11 +202,24 @@ object DownloadResolver {
         return originalTokens.any { ot -> candidateTokens.any { ct -> fuzzyTokenMatch(ot, ct) } }
     }
 
+    fun hasStrongTitleMatch(original: Track, candidate: Track): Boolean {
+        val originalTitle = normalize(original.title)
+        val candidateTitle = normalize(candidate.title)
+        if (originalTitle.isBlank() || candidateTitle.isBlank()) return false
+        if (originalTitle == candidateTitle) return true
+        if (collapsed(original.title) == collapsed(candidate.title) && collapsed(original.title).isNotEmpty()) return true
+        if (originalTitle.contains(candidateTitle) || candidateTitle.contains(originalTitle)) return true
+        val originalTokens = originalTitle.split(" ").filter { it.length > 2 }
+        val candidateTokens = candidateTitle.split(" ").filter { it.length > 2 }
+        val common = originalTokens.count { ot -> candidateTokens.any { ct -> fuzzyTokenMatch(ot, ct) } }
+        return common >= 2 || (originalTokens.size <= 2 && common >= 1)
+    }
+
     fun bestCandidate(original: Track, candidates: List<Track>): Track? {
         if (candidates.isEmpty()) return null
         return candidates
             .filter { isDurationCompatible(original.durationSec, it.durationSec) }
-            .filter { hasArtistOverlap(original, it) }
+            .filter { hasArtistOverlap(original, it) || hasStrongTitleMatch(original, it) }
             .map { it to matchScore(original, it) }
             .filter { it.second >= 45 }
             .maxByOrNull { it.second }
