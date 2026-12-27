@@ -73,7 +73,8 @@ object MusicFilter {
             source == ProviderId.DEEZER || source == ProviderId.MUSICBRAINZ ||
             source == ProviderId.AUDIUS || source == ProviderId.YTMUSIC ||
             source == ProviderId.YTVIDEO || source == ProviderId.FREE_TO_USE ||
-            source == ProviderId.CCMIXTER || source == ProviderId.AUDIOMACK
+            source == ProviderId.CCMIXTER || source == ProviderId.AUDIOMACK ||
+            source == ProviderId.SPOTIFY || source == ProviderId.AMAZON_MUSIC
 
     fun classifyMusicItem(item: ClassifiableItem): ClassificationResult {
         val title = item.title.trim()

@@ -114,7 +114,7 @@ fun availabilityLabel(availability: DownloadAvailability): String = when (availa
     DownloadAvailability.FREE_FULL_AUDIO -> "Full audio"
     DownloadAvailability.FREE_FULL_VIDEO -> "Full video"
     DownloadAvailability.AUTHORIZED_PREVIEW -> "30s preview"
-    DownloadAvailability.METADATA_ONLY -> "Metadata only"
+    DownloadAvailability.METADATA_ONLY -> "Metadata only (restricted)"
 }
 
 @Composable

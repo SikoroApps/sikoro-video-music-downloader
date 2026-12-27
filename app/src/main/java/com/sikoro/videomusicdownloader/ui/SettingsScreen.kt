@@ -121,6 +121,8 @@ fun SettingsScreen(vm: MainViewModel) {
                         ProviderId.FREE_TO_USE -> "Free royalty-free music with full MP3 files. No key needed."
                         ProviderId.CCMIXTER -> "Creative Commons remixes and full audio files. No key needed."
                         ProviderId.AUDIOMACK -> "Full audio tracks via public Audiomack API. No key needed."
+                        ProviderId.SPOTIFY -> "Metadata and 30s previews are not available without credentials; search uses Spotify public web data. No key needed. Restricted: tap download to resolve a full track elsewhere."
+                        ProviderId.AMAZON_MUSIC -> "No public keyless search API (closed beta). No results can be fetched without registered credentials."
                     },
                     checked = vm.settings.enabledSources[id] ?: true,
                     onCheckedChange = { vm.toggleSource(id) }

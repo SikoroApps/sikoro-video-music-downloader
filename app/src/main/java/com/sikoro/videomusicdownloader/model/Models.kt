@@ -13,7 +13,9 @@ enum class ProviderId(val label: String, val shortLabel: String) {
     MUSICBRAINZ("MusicBrainz", "MusicBrainz"),
     FREE_TO_USE("Free To Use", "Free To Use"),
     CCMIXTER("ccMixter", "ccMixter"),
-    AUDIOMACK("Audiomack", "Audiomack")
+    AUDIOMACK("Audiomack", "Audiomack"),
+    SPOTIFY("Spotify", "Spotify"),
+    AMAZON_MUSIC("Amazon Music", "Amazon Music")
 }
 
 enum class ClassificationStatus { CONFIRMED_MUSIC, UNCERTAIN, EXCLUDED_NON_MUSIC }

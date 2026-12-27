@@ -140,6 +140,8 @@ object CatalogSources {
             ProviderId.FREE_TO_USE -> searchFreeToUse(query, page)
             ProviderId.CCMIXTER -> searchCcMixter(query, page)
             ProviderId.AUDIOMACK -> searchAudiomack(query, page)
+            ProviderId.SPOTIFY -> searchSpotify(query, page)
+            ProviderId.AMAZON_MUSIC -> searchAmazonMusic(query, page)
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -776,6 +778,158 @@ object CatalogSources {
         }
         val hasMore = results.length() >= 20
         return bucket(status, items, hasMore)
+    }
+
+    // ---- Spotify (public anonymous web search, metadata only, no audio) ----
+
+    private suspend fun searchSpotify(query: String, page: Int): ProviderResult = withContext(Dispatchers.IO) {
+        val status = baseStatus(ProviderId.SPOTIFY)
+        try {
+            val embedConnection = URL("https://open.spotify.com/embed/track/4uLU6hMCjMI75M1A2tKUQC").openConnection() as HttpURLConnection
+            embedConnection.connectTimeout = 9000
+            embedConnection.readTimeout = 9000
+            embedConnection.requestMethod = "GET"
+            embedConnection.setRequestProperty("User-Agent", "Mozilla/5.0")
+            embedConnection.setRequestProperty("Accept", "text/html")
+            val html = embedConnection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            embedConnection.disconnect()
+
+            val nextDataMatch = Regex("""<script id="__NEXT_DATA__" type="application/json">(.*?)</script>""", RegexOption.DOT_MATCHES_ALL).find(html)
+                ?: throw IllegalStateException("Spotify embed page did not contain session data.")
+            val nextData = JSONObject(nextDataMatch.groupValues[1])
+            val props = nextData.optJSONObject("props")
+            val pageProps = props?.optJSONObject("pageProps")
+            val state = pageProps?.optJSONObject("state")
+            val settings = state?.optJSONObject("settings")
+            val session = settings?.optJSONObject("session")
+            val token = session?.optString("accessToken").orEmpty()
+            if (token.isBlank()) throw IllegalStateException("Spotify embed page did not contain a session token.")
+
+            val body = JSONObject()
+            body.put("operationName", "searchDesktop")
+            val variables = JSONObject()
+            variables.put("searchTerm", query)
+            variables.put("offset", (page - 1) * 10)
+            variables.put("limit", 10)
+            variables.put("numberOfTopResults", 5)
+            variables.put("includeAudiobooks", true)
+            variables.put("includePreReleases", true)
+            variables.put("includeAlbumPreReleases", false)
+            variables.put("includeAuthors", false)
+            variables.put("includeEpisodeContentRatingsV2", false)
+            body.put("variables", variables)
+            val extensions = JSONObject()
+            val persisted = JSONObject()
+            persisted.put("version", 1)
+            persisted.put("sha256Hash", "eff59fa0a3d026b88b56fddbcf4bdfa16a186b8175a5c1a358c072e053c2e5b0")
+            extensions.put("persistedQuery", persisted)
+            body.put("extensions", extensions)
+
+            val connection = URL("https://api-partner.spotify.com/pathfinder/v1/query").openConnection() as HttpURLConnection
+            connection.connectTimeout = 10000
+            connection.readTimeout = 10000
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0")
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("app-platform", "WebPlayer")
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            if (code == 429 || code == 503) {
+                throw SourceHttpException("Provider rate limited ($code)", code)
+            }
+            if (code !in 200..299) {
+                throw SourceHttpException("HTTP $code", code)
+            }
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            connection.disconnect()
+
+            val json = JSONObject(text)
+            val items = json.optJSONObject("data")
+                ?.optJSONObject("searchV2")
+                ?.optJSONObject("tracksV2")
+                ?.optJSONArray("items") ?: JSONArray()
+
+            val tracks = mutableListOf<Track>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i)
+                    ?.optJSONObject("item")
+                    ?.optJSONObject("data") ?: continue
+                val title = item.optString("name").ifBlank { "Untitled" }
+                val artistsArray = item.optJSONObject("artists")?.optJSONArray("items")
+                val artistNames = mutableListOf<String>()
+                if (artistsArray != null) {
+                    for (j in 0 until artistsArray.length()) {
+                        val name = artistsArray.optJSONObject(j)
+                            ?.optJSONObject("profile")
+                            ?.optString("name")
+                            .orEmpty()
+                        if (name.isNotBlank()) artistNames.add(name)
+                    }
+                }
+                val artist = artistNames.joinToString(", ").ifBlank { "Unknown Artist" }
+                val albumObj = item.optJSONObject("albumOfTrack")
+                val album = albumObj?.optString("name").orEmpty().ifBlank { "Single" }
+                val durationSec = ((item.optJSONObject("duration")?.optInt("totalMilliseconds", 0) ?: 0) + 999) / 1000
+                val artwork = run {
+                    val sources = albumObj?.optJSONObject("coverArt")?.optJSONArray("sources")
+                    if (sources == null || sources.length() == 0) ""
+                    else {
+                        var best = sources.optJSONObject(0)
+                        for (j in 1 until sources.length()) {
+                            val candidate = sources.optJSONObject(j)
+                            if ((candidate?.optInt("height", 0) ?: 0) > (best?.optInt("height", 0) ?: 0)) {
+                                best = candidate
+                            }
+                        }
+                        best?.optString("url").orEmpty()
+                    }
+                }
+                val id = item.optString("id")
+                val track = Track(
+                    id = "spotify:$id",
+                    title = title,
+                    artist = artist,
+                    featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                    album = album,
+                    durationSec = durationSec,
+                    artworkUrl = artwork,
+                    kind = MediaKind.SONG,
+                    primarySource = ProviderId.SPOTIFY,
+                    sources = listOf(ProviderId.SPOTIFY),
+                    sourceTrackIds = mapOf(ProviderId.SPOTIFY to id),
+                    sourceUrl = if (id.isNotBlank()) "https://open.spotify.com/track/$id" else null,
+                    previewUrl = null,
+                    previewType = null,
+                    previewDurationSec = null,
+                    availability = DownloadAvailability.METADATA_ONLY,
+                    downloadOptions = emptyList()
+                )
+                tracks.add(finalizeClassified(track, true))
+            }
+
+            val hasMore = items.length() >= 10
+            bucket(status, tracks, hasMore)
+        } catch (e: Exception) {
+            errorResult(status, e)
+        }
+    }
+
+    // ---- Amazon Music (no public keyless search API) ----
+
+    private suspend fun searchAmazonMusic(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.AMAZON_MUSIC)
+        return ProviderResult(
+            status.copy(
+                status = "error",
+                message = "Amazon Music has no public keyless search API (closed beta). No results can be fetched without registered credentials."
+            ),
+            emptyList(),
+            emptyList(),
+            emptyList()
+        )
     }
 
     // ---- HTTP helpers ----
