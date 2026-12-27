@@ -9,8 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -25,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,8 +39,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -92,47 +101,60 @@ private fun SikoroRoot(vm: MainViewModel) {
                         onNext = { vm.playback.next() }
                     )
                 }
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = tab == "home",
-                        onClick = { tab = "home" },
-                        icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
-                        label = { Text("Home", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
-                    )
-                    NavigationBarItem(
-                        selected = tab == "search",
-                        onClick = { tab = "search" },
-                        icon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
-                        label = { Text("Search", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
-                    )
-                    NavigationBarItem(
-                        selected = tab == "downloads",
-                        onClick = { tab = "downloads" },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (activeDownloads > 0) {
-                                        Badge { Text(activeDownloads.toString()) }
-                                    }
-                                }
+                Surface(tonalElevation = 3.dp, color = MaterialTheme.colorScheme.surface) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val navItems = listOf(
+                            Triple("home", "Home", Icons.Filled.Home),
+                            Triple("search", "Search", Icons.Filled.Search),
+                            Triple("downloads", "Downloads", AppIcons.Download),
+                            Triple("library", "Library", Icons.Filled.Favorite),
+                            Triple("settings", "Settings", Icons.Filled.Settings)
+                        )
+                        for ((key, label, icon) in navItems) {
+                            val selected = tab == key
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { tab = key }
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Icon(AppIcons.Download, contentDescription = "Downloads")
+                                if (key == "downloads" && activeDownloads > 0) {
+                                    BadgedBox(
+                                        badge = { Badge { Text(activeDownloads.toString()) } }
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = label,
+                                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        icon,
+                                        contentDescription = label,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp)
+                                )
                             }
-                        },
-                        label = { Text("Downloads", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
-                    )
-                    NavigationBarItem(
-                        selected = tab == "library",
-                        onClick = { tab = "library" },
-                        icon = { Icon(Icons.Filled.Favorite, contentDescription = "Library") },
-                        label = { Text("Library", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
-                    )
-                    NavigationBarItem(
-                        selected = tab == "settings",
-                        onClick = { tab = "settings" },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)) }
-                    )
+                        }
+                    }
                 }
             }
         }

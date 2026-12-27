@@ -296,7 +296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (chosen == null || chosen.isPreviewOnly) {
                 searchMessage = CatalogSources.lastResolutionError
-                    ?: "No full download is available for \"${track.title}\"; only a 30-second preview exists."
+                    ?: "Full track unavailable"
                 return@launch
             }
             downloadManager.enqueue(track, chosen)

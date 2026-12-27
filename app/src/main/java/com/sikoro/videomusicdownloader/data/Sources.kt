@@ -139,6 +139,7 @@ object CatalogSources {
             ProviderId.MUSICBRAINZ -> searchMusicBrainz(query, page)
             ProviderId.FREE_TO_USE -> searchFreeToUse(query, page)
             ProviderId.CCMIXTER -> searchCcMixter(query, page)
+            ProviderId.AUDIOMACK -> searchAudiomack(query, page)
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -675,6 +676,108 @@ object CatalogSources {
         null
     }
 
+    // ---- Audiomack (free full audio via signed stream URLs) ----
+
+    private fun strictEncode(value: String): String {
+        return java.net.URLEncoder.encode(value, "UTF-8")
+            .replace("+", "%20")
+            .replace("%7E", "~")
+            .replace("!", "%21")
+            .replace("'", "%27")
+            .replace("(", "%28")
+            .replace(")", "%29")
+            .replace("*", "%2A")
+    }
+
+    private fun signAudiomackUrl(method: String, url: String, params: Map<String, String>): String {
+        val all = java.util.LinkedHashMap(params)
+        all["oauth_consumer_key"] = "audiomack-web"
+        all["oauth_nonce"] = java.util.UUID.randomUUID().toString().replace("-", "")
+        all["oauth_signature_method"] = "HMAC-SHA1"
+        all["oauth_timestamp"] = (System.currentTimeMillis() / 1000).toString()
+        all["oauth_version"] = "1.0"
+        val paramString = all.toSortedMap().entries.joinToString("&") { (k, v) ->
+            "${strictEncode(k)}=${strictEncode(v)}"
+        }
+        val base = "${method.uppercase()}&${strictEncode(url)}&${strictEncode(paramString)}"
+        val key = "${strictEncode("bd8a07e9f23fbe9d808646b730f89b8e")}&"
+        val mac = javax.crypto.Mac.getInstance("HmacSHA1")
+        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA1"))
+        val sig = android.util.Base64.encodeToString(
+            mac.doFinal(base.toByteArray(Charsets.UTF_8)),
+            android.util.Base64.NO_WRAP
+        )
+        return "$url?$paramString&oauth_signature=${strictEncode(sig)}"
+    }
+
+    private suspend fun resolveAudiomackStreamUrl(trackId: String): String? = try {
+        val url = "https://api.audiomack.com/v1/music/play/$trackId"
+        val signed = signAudiomackUrl(
+            "GET", url, mapOf(
+                "environment" to "desktop-web",
+                "hq" to "true",
+                "section" to "/search"
+            )
+        )
+        val json = fetchJson(signed, 10000)
+        json.optString("signedUrl").takeIf { it.startsWith("https://") }
+            ?: json.optString("signed_url").takeIf { it.startsWith("https://") }
+            ?: json.optString("url").takeIf { it.startsWith("https://") }
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun searchAudiomack(query: String, page: Int): ProviderResult {
+        val status = baseStatus(ProviderId.AUDIOMACK)
+        val url = "https://api.audiomack.com/v1/search"
+        val signed = signAudiomackUrl(
+            "GET", url, mapOf(
+                "q" to query,
+                "show" to "music",
+                "limit" to "20",
+                "page" to page.toString(),
+                "sort" to "popular",
+                "section" to "/search"
+            )
+        )
+        val json = fetchJson(signed, 9000)
+        val results = json.optJSONArray("results") ?: JSONArray()
+        val items = mutableListOf<Track>()
+        for (i in 0 until results.length()) {
+            val row = results.optJSONObject(i) ?: continue
+            if (row.optString("type") != "song") continue
+            val title = row.optString("title").ifBlank { "Untitled" }
+            val artist = row.optString("artist").ifBlank {
+                row.optJSONObject("uploader")?.optString("name").orEmpty()
+            }.ifBlank { "Unknown Artist" }
+            val id = row.optString("id").ifBlank { row.optInt("id", 0).toString() }
+            val duration = row.optString("duration").toIntOrNull() ?: row.optInt("duration", 0)
+            val artwork = row.optString("image").ifBlank { row.optString("image_base") }
+            val track = Track(
+                id = "audiomack:$id",
+                title = title,
+                artist = artist,
+                featuredArtists = SearchEngine.extractFeaturedArtists(title, artist),
+                album = row.optString("album").ifBlank { "Audiomack" },
+                genre = row.optString("genre"),
+                releaseDate = row.optString("released"),
+                durationSec = duration,
+                artworkUrl = artwork,
+                kind = MediaKind.SONG,
+                primarySource = ProviderId.AUDIOMACK,
+                sources = listOf(ProviderId.AUDIOMACK),
+                sourceTrackIds = mapOf(ProviderId.AUDIOMACK to id),
+                sourceUrl = "https://audiomack.com/${row.optJSONObject("uploader")?.optString("url_slug").orEmpty()}/song/${row.optString("url_slug")}".takeIf { row.optString("url_slug").isNotBlank() },
+                previewUrl = null,
+                availability = DownloadAvailability.FREE_FULL_AUDIO,
+                downloadOptions = emptyList()
+            )
+            items.add(finalizeClassified(track, true))
+        }
+        val hasMore = results.length() >= 20
+        return bucket(status, items, hasMore)
+    }
+
     // ---- HTTP helpers ----
 
     private suspend fun fetchJsonPost(url: String, body: JSONObject, timeoutMs: Int = 9000): JSONObject = withContext(Dispatchers.IO) {
@@ -722,7 +825,50 @@ object CatalogSources {
         // Try normal full-file providers first.
         for (query in queries) {
             for (provider in DownloadResolver.FULL_FILE_PROVIDERS) {
-                if (provider == ProviderId.YTMUSIC || provider == ProviderId.YTVIDEO) continue
+                if (provider == ProviderId.YTMUSIC || provider == ProviderId.YTVIDEO || provider == ProviderId.AUDIOMACK) continue
+                val result = try {
+                    search(provider, query, 1)
+                } catch (e: Exception) {
+                    errors += "${provider.shortLabel}: ${e.message ?: "unreachable"}"
+                    null
+                } ?: continue
+                val option = DownloadResolver.resolveFromCandidates(track, result.tracks)
+                if (option != null) return option to null
+            }
+        }
+
+        // Audiomack fallback: signed full-track stream URL resolved at download time.
+        for (query in queries) {
+            val result = try {
+                search(ProviderId.AUDIOMACK, query, 1)
+            } catch (e: Exception) {
+                errors += "Audiomack: ${e.message ?: "unreachable"}"
+                null
+            } ?: continue
+            val candidate = DownloadResolver.bestCandidate(track, result.tracks)
+            if (candidate != null) {
+                val amId = candidate.sourceTrackIds[ProviderId.AUDIOMACK]
+                    ?: candidate.id.removePrefix("audiomack:")
+                val streamUrl = resolveAudiomackStreamUrl(amId)
+                if (!streamUrl.isNullOrBlank()) {
+                    val option = FormatOption(
+                        id = "am-resolved-$amId",
+                        kind = OptionKind.AUDIO,
+                        format = MediaFormat.M4A,
+                        qualityLabel = "Audiomack · full audio",
+                        isPreviewOnly = false,
+                        url = streamUrl,
+                        filename = "${SearchEngine.sanitizeFilename("${track.artist} - ${track.title}")}.m4a",
+                        licenseNote = "Full track resolved from Audiomack"
+                    )
+                    return option to null
+                }
+            }
+        }
+
+        // xcasper YouTube providers (full audio/video) tried directly.
+        for (query in queries) {
+            for (provider in listOf(ProviderId.YTMUSIC, ProviderId.YTVIDEO)) {
                 val result = try {
                     search(provider, query, 1)
                 } catch (e: Exception) {

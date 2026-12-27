@@ -82,6 +82,7 @@ object SearchEngine {
         ProviderId.MUSICBRAINZ -> 0
         ProviderId.FREE_TO_USE -> 3
         ProviderId.CCMIXTER -> 2
+        ProviderId.AUDIOMACK -> 3
     }
 
     private fun availabilityPriority(a: DownloadAvailability): Int = when (a) {

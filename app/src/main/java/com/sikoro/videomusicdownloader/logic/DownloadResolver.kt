@@ -18,7 +18,8 @@ object DownloadResolver {
         ProviderId.ARCHIVE,
         ProviderId.OPENVERSE,
         ProviderId.FREE_TO_USE,
-        ProviderId.CCMIXTER
+        ProviderId.CCMIXTER,
+        ProviderId.AUDIOMACK
     )
 
     private val unitWords = mapOf(
@@ -172,6 +173,13 @@ object DownloadResolver {
             else if (diff <= 90) score += 8
         }
         if (candidate.downloadOptions.any { !it.isPreviewOnly && it.url.isNotBlank() }) score += 15
+        // Album bonus for accurate matching.
+        val originalAlbum = normalize(original.album)
+        val candidateAlbum = normalize(candidate.album)
+        if (originalAlbum.isNotEmpty() && candidateAlbum.isNotEmpty() &&
+            originalAlbum != "single" && originalAlbum != "unknown album" &&
+            (originalAlbum == candidateAlbum || originalAlbum.contains(candidateAlbum) || candidateAlbum.contains(originalAlbum))
+        ) score += 10
         return score
     }
 
@@ -184,10 +192,21 @@ object DownloadResolver {
         return kotlin.math.abs(originalDurationSec - candidateDurationSec) <= 30
     }
 
+    fun hasArtistOverlap(original: Track, candidate: Track): Boolean {
+        val originalArtist = normalize(primaryArtist(original.artist))
+        val candidateArtist = normalize(primaryArtist(candidate.artist))
+        if (originalArtist.isBlank() || candidateArtist.isBlank()) return true
+        val originalTokens = originalArtist.split(" ").filter { it.length >= 3 }
+        val candidateTokens = candidateArtist.split(" ").filter { it.length >= 3 }
+        if (originalTokens.isEmpty() || candidateTokens.isEmpty()) return true
+        return originalTokens.any { ot -> candidateTokens.any { ct -> fuzzyTokenMatch(ot, ct) } }
+    }
+
     fun bestCandidate(original: Track, candidates: List<Track>): Track? {
         if (candidates.isEmpty()) return null
         return candidates
             .filter { isDurationCompatible(original.durationSec, it.durationSec) }
+            .filter { hasArtistOverlap(original, it) }
             .map { it to matchScore(original, it) }
             .filter { it.second >= 45 }
             .maxByOrNull { it.second }
@@ -214,11 +233,27 @@ object DownloadResolver {
     fun queryForms(track: Track): List<String> {
         val cleaned = cleanTitle(track.title)
         val artist = track.artist.trim()
-        return listOf(
+        val album = track.album.trim()
+        val forms = mutableListOf(
             "$cleaned $artist".trim(),
             cleaned,
             track.title.trim()
-        ).filter { it.isNotBlank() }.distinct()
+        )
+        if (album.isNotBlank() && album.lowercase() !in setOf("single", "unknown album", "unknown", "")) {
+            forms.add("$cleaned $artist $album".trim())
+        }
+        return forms.filter { it.isNotBlank() }.distinct()
+    }
+
+    /** True when the URL is a known 30-second preview clip. */
+    fun isPreviewUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val lower = url.lowercase()
+        if (lower.contains("preview")) return true
+        if (lower.contains("dzcdn.net") && lower.contains("/preview")) return true
+        if (lower.contains("itunes.apple.com") || lower.contains("audio-ssl.itunes") || lower.contains("mzstatic.com") && lower.contains("preview")) return true
+        if (lower.contains("cdns-preview")) return true
+        return false
     }
 
     // Aliases for compatibility with possible test names.
